@@ -30,6 +30,7 @@ import {
   RefreshCw,
   Copy,
   Layers,
+  HardDrive,
   Video
 } from 'lucide-react';
 
@@ -130,6 +131,14 @@ export default function App() {
   const [sedangSimpanKuotaGlobal, setSedangSimpanKuotaGlobal] = useState(false);
   const [tampilModalKonfirmasiKuota, setTampilModalKonfirmasiKuota] = useState(false);
 
+  // State Manajemen Penyimpanan Server (UC-15)
+  const [infoStorageAdmin, setInfoStorageAdmin] = useState(null);
+  const [sedangMemuatStorage, setSedangMemuatStorage] = useState(false);
+  const [sedangBersihkanStorage, setSedangBersihkanStorage] = useState(false);
+  const [batasHariPembersihan, setBatasHariPembersihan] = useState(30);
+  const [bersihkanTempJuga, setBersihkanTempJuga] = useState(true);
+  const [tampilModalKonfirmasiStorage, setTampilModalKonfirmasiStorage] = useState(false);
+
   // State Midtrans Snap Sandbox
   const [dataSnapMidtrans, setDataSnapMidtrans] = useState(null);
   const [metodeBayarSnap, setMetodeBayarSnap] = useState('QRIS');
@@ -178,6 +187,9 @@ export default function App() {
       }
       if (tabAktif === 'all_clips') {
         muatKlipAdmin(filterStatusKlipAdmin);
+      }
+      if (tabAktif === 'storage' || tabAktif === 'overview') {
+        muatInfoStorageAdmin();
       }
     }
   }, [tokenSesi, dataPengguna?.role, tabAktif, kataKunciPengguna, filterRolePengguna, filterStatusAkun, filterStatusTransaksi, filterStatusKlipAdmin]);
@@ -289,6 +301,54 @@ export default function App() {
       }
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  const muatInfoStorageAdmin = async () => {
+    setSedangMemuatStorage(true);
+    try {
+      const res = await fetch(`${ALAMAT_SERVER}/api/admin/storage/info`, {
+        headers: { Authorization: `Bearer ${tokenSesi}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setInfoStorageAdmin(data);
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setSedangMemuatStorage(false);
+    }
+  };
+
+  const eksekusiBersihkanStorage = async () => {
+    setSedangBersihkanStorage(true);
+    try {
+      const res = await fetch(`${ALAMAT_SERVER}/api/admin/storage/purge`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenSesi}`,
+        },
+        body: JSON.stringify({
+          days_old: parseInt(batasHariPembersihan) || 0,
+          clean_temp: bersihkanTempJuga,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setTampilModalKonfirmasiStorage(false);
+        tampilkanNotifikasi(data.message || 'Penyimpanan server berhasil dibersihkan');
+        muatInfoStorageAdmin();
+        muatKlipAdmin(filterStatusKlipAdmin);
+      } else {
+        tampilkanNotifikasi(data.detail || 'Gagal membersihkan penyimpanan server');
+      }
+    } catch (e) {
+      console.error(e);
+      tampilkanNotifikasi('Terjadi kesalahan jaringan');
+    } finally {
+      setSedangBersihkanStorage(false);
     }
   };
 
@@ -1054,6 +1114,26 @@ export default function App() {
                     </div>
                   </button>
                 </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTabAktif('storage');
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                      tabAktif === 'storage'
+                        ? 'bg-zinc-100 text-zinc-900 font-semibold'
+                        : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
+                    }`}
+                    title="Penyimpanan Server (UC-15)"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <HardDrive className={`size-4 shrink-0 ${tabAktif === 'storage' ? 'text-[#004D3E]' : 'text-zinc-500'}`} />
+                      {!sidebarCollapsed && <span className="truncate">Penyimpanan Server</span>}
+                    </div>
+                  </button>
+                </li>
               </ul>
             </div>
           )}
@@ -1146,6 +1226,8 @@ export default function App() {
                   ? 'Riwayat Transaksi (UC-13)'
                   : tabAktif === 'all_clips'
                   ? 'Audit Klip Pengguna (UC-14)'
+                  : tabAktif === 'storage'
+                  ? 'Penyimpanan Server (UC-15)'
                   : 'Overview'}
               </span>
             </div>
@@ -2358,8 +2440,266 @@ export default function App() {
               </div>
             </div>
           )}
+
+          {/* ========================================================================= */}
+          {/* TAB ADMIN: MANAJEMEN PENYIMPANAN SERVER (UC-15)                           */}
+          {/* ========================================================================= */}
+          {tabAktif === 'storage' && apakahAdmin && (
+            <div className="max-w-6xl mx-auto space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-lg font-bold text-zinc-900">Manajemen Penyimpanan Server</h2>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    Pemantauan kapasitas disk, direktori file klip video MP4, dan pembersihan file lama otomatis (UC-15).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={muatInfoStorageAdmin}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-700 shadow-xs transition cursor-pointer"
+                >
+                  <RefreshCw className={`size-3.5 ${sedangMemuatStorage ? 'animate-spin' : ''}`} />
+                  <span>Segarkan Metrik Storage</span>
+                </button>
+              </div>
+
+              {/* STATISTIK RINGKAS PENYIMPANAN */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-xl border border-zinc-200/80 bg-white shadow-xs">
+                  <div className="flex items-center justify-between text-zinc-400 mb-1">
+                    <span className="text-[11px] font-medium text-zinc-500">Total Ukuran Klip Video</span>
+                    <Film className="size-4 text-[#004D3E]" />
+                  </div>
+                  <p className="font-heading text-xl font-bold text-zinc-900">
+                    {infoStorageAdmin?.clips_size_formatted || '0 B'}
+                  </p>
+                  <p className="text-[11px] text-zinc-400 mt-0.5">
+                    {infoStorageAdmin?.clips_count || 0} berkas MP4 tersimpan
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-zinc-200/80 bg-white shadow-xs">
+                  <div className="flex items-center justify-between text-zinc-400 mb-1">
+                    <span className="text-[11px] font-medium text-zinc-500">Berkas Sementara (Temp)</span>
+                    <HardDrive className="size-4 text-amber-500" />
+                  </div>
+                  <p className="font-heading text-xl font-bold text-zinc-900">
+                    {infoStorageAdmin?.temp_size_formatted || '0 B'}
+                  </p>
+                  <p className="text-[11px] text-zinc-400 mt-0.5">
+                    {infoStorageAdmin?.temp_count || 0} berkas chunk / audio
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-emerald-200/80 bg-emerald-50/40 shadow-xs">
+                  <div className="flex items-center justify-between text-emerald-600 mb-1">
+                    <span className="text-[11px] font-medium text-emerald-700">Ruang Disk Bebas</span>
+                    <CheckCircle2 className="size-4 text-emerald-600" />
+                  </div>
+                  <p className="font-heading text-xl font-bold text-[#004D3E]">
+                    {infoStorageAdmin?.disk_free_formatted || 'Tersedia'}
+                  </p>
+                  <p className="text-[11px] text-emerald-700 mt-0.5">
+                    Kapasitas server dalam kondisi aman
+                  </p>
+                </div>
+              </div>
+
+              {/* PANEL AKSI PEMBERSIHAN FILE LAMA (UC-15 PURGE POLICY) */}
+              <div className="rounded-xl border border-rose-200/80 bg-rose-50/30 p-5 shadow-xs">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <div className="size-9 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0 mt-0.5 shadow-2xs">
+                      <Trash2 className="size-4.5" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-bold text-zinc-900">
+                        Pembersihan File Klip Kedaluwarsa (UC-15)
+                      </h4>
+                      <p className="text-xs text-zinc-600 mt-0.5 max-w-xl">
+                        Hapus berkas fisik video MP4 lama di server yang telah melewati batas usia retensi untuk mencegah kepenuhan disk penyimpanan. Catatan di database akan diarsipkan secara aman.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-end lg:self-auto">
+                    <div className="flex items-center gap-1.5 bg-white border border-zinc-200 rounded-lg px-2.5 py-1.5 shadow-2xs text-xs">
+                      <span className="text-zinc-500 font-medium">Batas Usia:</span>
+                      <select
+                        value={batasHariPembersihan}
+                        onChange={(e) => setBatasHariPembersihan(parseInt(e.target.value) || 0)}
+                        className="font-bold text-zinc-900 outline-none bg-transparent cursor-pointer"
+                      >
+                        <option value={30}>Lebih dari 30 Hari (Default)</option>
+                        <option value={14}>Lebih dari 14 Hari</option>
+                        <option value={7}>Lebih dari 7 Hari</option>
+                        <option value={0}>Semua Berkas Klip & Temp</option>
+                      </select>
+                    </div>
+
+                    <label className="flex items-center gap-1.5 text-xs text-zinc-600 cursor-pointer select-none bg-white border border-zinc-200 rounded-lg px-2.5 py-1.5">
+                      <input
+                        type="checkbox"
+                        checked={bersihkanTempJuga}
+                        onChange={(e) => setBersihkanTempJuga(e.target.checked)}
+                        className="rounded text-[#004D3E] focus:ring-[#004D3E]"
+                      />
+                      <span>Bersihkan Temp</span>
+                    </label>
+
+                    <button
+                      type="button"
+                      disabled={sedangBersihkanStorage}
+                      onClick={() => setTampilModalKonfirmasiStorage(true)}
+                      className="bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs px-3.5 py-2 rounded-lg shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="size-3.5" />
+                      <span>Jalankan Pembersihan</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* TABEL DIREKTORI PENYIMPANAN */}
+              <div className="rounded-xl border border-zinc-200/80 bg-white shadow-xs overflow-hidden">
+                <div className="px-4 py-3 bg-zinc-50 border-b border-zinc-200/80 flex items-center justify-between">
+                  <h3 className="font-heading text-xs font-bold text-zinc-900 uppercase tracking-wider">
+                    Rincian Partisi & Direktori Server
+                  </h3>
+                  <span className="text-[11px] text-zinc-400">Pembaruan Real-time</span>
+                </div>
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-zinc-50/50 border-b border-zinc-200/60 text-zinc-500 uppercase tracking-wider text-[10px] font-bold">
+                    <tr>
+                      <th className="px-4 py-2.5">Nama Direktori</th>
+                      <th className="px-4 py-2.5">Jalur Fisik</th>
+                      <th className="px-4 py-2.5">Jumlah Berkas</th>
+                      <th className="px-4 py-2.5">Total Ruang</th>
+                      <th className="px-4 py-2.5 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200/60">
+                    <tr className="hover:bg-zinc-50/70 transition">
+                      <td className="px-4 py-3 font-semibold text-zinc-900">
+                        <div className="flex items-center gap-2">
+                          <Film className="size-3.5 text-[#004D3E]" />
+                          <span>storage/clips/</span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-[11px] text-zinc-500 truncate max-w-[250px]">
+                        {infoStorageAdmin?.clips_dir || 'backend/storage/clips'}
+                      </td>
+                      <td className="px-4 py-3 font-mono font-medium text-zinc-700">
+                        {infoStorageAdmin?.clips_count || 0} berkas
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-zinc-900">
+                        {infoStorageAdmin?.clips_size_formatted || '0 B'}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                          Aktif
+                        </span>
+                      </td>
+                    </tr>
+                    <tr className="hover:bg-zinc-50/70 transition">
+                      <td className="px-4 py-3 font-semibold text-zinc-900">
+                        <div className="flex items-center gap-2">
+                          <HardDrive className="size-3.5 text-amber-500" />
+                          <span>storage/temp/</span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-[11px] text-zinc-500 truncate max-w-[250px]">
+                        backend/storage/temp
+                      </td>
+                      <td className="px-4 py-3 font-mono font-medium text-zinc-700">
+                        {infoStorageAdmin?.temp_count || 0} berkas
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-zinc-900">
+                        {infoStorageAdmin?.temp_size_formatted || '0 B'}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800">
+                          Temporary
+                        </span>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </main>
       </div>
+
+      {/* ========================================================================= */}
+      {/* MODAL KONFIRMASI PEMBERSIHAN STORAGE (UC-15 DIALOG)                      */}
+      {/* ========================================================================= */}
+      {tampilModalKonfirmasiStorage && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-2xl relative text-center border border-zinc-200 animate-in fade-in zoom-in-95">
+            <button
+              type="button"
+              disabled={sedangBersihkanStorage}
+              onClick={() => setTampilModalKonfirmasiStorage(false)}
+              className="absolute right-3.5 top-3.5 text-zinc-400 hover:text-zinc-700 p-1 rounded-md transition cursor-pointer"
+            >
+              <X className="size-4" />
+            </button>
+
+            <div className="mx-auto size-11 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center mb-3">
+              <Trash2 className="size-5" />
+            </div>
+
+            <h3 className="font-heading text-base font-bold text-zinc-900">
+              Konfirmasi Pembersihan Storage
+            </h3>
+            <p className="text-xs text-zinc-500 mt-1">
+              Yakin ingin membersihkan file klip video di server dengan kriteria:{' '}
+              <strong className="text-rose-600">
+                {batasHariPembersihan === 0 ? 'Semua Berkas Klip' : `Lebih dari ${batasHariPembersihan} Hari`}
+              </strong>
+              ?
+            </p>
+
+            <div className="bg-zinc-50 border border-zinc-200 rounded-lg p-3 my-4 text-left text-xs space-y-1">
+              <div className="flex justify-between text-zinc-600">
+                <span>Direktori Target:</span>
+                <span className="font-mono text-zinc-900">storage/clips</span>
+              </div>
+              <div className="flex justify-between text-zinc-600">
+                <span>Pembersihan Temp:</span>
+                <span className="font-semibold text-zinc-900">{bersihkanTempJuga ? 'Ya' : 'Tidak'}</span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={sedangBersihkanStorage}
+                onClick={() => setTampilModalKonfirmasiStorage(false)}
+                className="w-1/2 py-2 rounded-lg border border-zinc-200 hover:bg-zinc-50 text-zinc-700 font-semibold text-xs transition cursor-pointer disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={sedangBersihkanStorage}
+                onClick={eksekusiBersihkanStorage}
+                className="w-1/2 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50"
+              >
+                {sedangBersihkanStorage ? (
+                  <>
+                    <Loader2 className="size-3.5 animate-spin" />
+                    <span>Membersihkan...</span>
+                  </>
+                ) : (
+                  <span>Bersihkan</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ========================================================================= */}
       {/* MODAL KONFIRMASI KUOTA TERPUSAT (CUSTOM CENTER DIALOG)                    */}

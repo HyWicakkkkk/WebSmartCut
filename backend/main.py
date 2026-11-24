@@ -1256,6 +1256,122 @@ def ambil_daftar_klip_admin(batas: int = 50, posisi: int = 0, filter_status: str
     return daftar
 
 
+def format_ukuran_byte(ukuran_byte: int) -> str:
+    if ukuran_byte < 1024:
+        return f"{ukuran_byte} B"
+    elif ukuran_byte < 1024 * 1024:
+        return f"{ukuran_byte / 1024:.1f} KB"
+    elif ukuran_byte < 1024 * 1024 * 1024:
+        return f"{ukuran_byte / (1024 * 1024):.2f} MB"
+    else:
+        return f"{ukuran_byte / (1024 * 1024 * 1024):.2f} GB"
+
+
+def ambil_info_penyimpanan_server() -> dict:
+    total_ukuran_klip = 0
+    jumlah_berkas_klip = 0
+    total_ukuran_temp = 0
+    jumlah_berkas_temp = 0
+
+    if os.path.exists(FOLDER_KLIP):
+        for akar, _, berkas_list in os.walk(FOLDER_KLIP):
+            for b in berkas_list:
+                jalur = os.path.join(akar, b)
+                if os.path.isfile(jalur):
+                    total_ukuran_klip += os.path.getsize(jalur)
+                    jumlah_berkas_klip += 1
+
+    if os.path.exists(FOLDER_SEMENTARA):
+        for akar, _, berkas_list in os.walk(FOLDER_SEMENTARA):
+            for b in berkas_list:
+                jalur = os.path.join(akar, b)
+                if os.path.isfile(jalur):
+                    total_ukuran_temp += os.path.getsize(jalur)
+                    jumlah_berkas_temp += 1
+
+    total_semua = total_ukuran_klip + total_ukuran_temp
+
+    total_disk = 100 * 1024 * 1024 * 1024
+    sisa_disk = 50 * 1024 * 1024 * 1024
+    try:
+        import shutil
+        penggunaan_disk = shutil.disk_usage(FOLDER_UTAMA)
+        total_disk = penggunaan_disk.total
+        sisa_disk = penggunaan_disk.free
+    except Exception:
+        pass
+
+    return {
+        "clips_dir": FOLDER_KLIP,
+        "clips_count": jumlah_berkas_klip,
+        "clips_size_bytes": total_ukuran_klip,
+        "clips_size_formatted": format_ukuran_byte(total_ukuran_klip),
+        "temp_count": jumlah_berkas_temp,
+        "temp_size_bytes": total_ukuran_temp,
+        "temp_size_formatted": format_ukuran_byte(total_ukuran_temp),
+        "total_app_storage_bytes": total_semua,
+        "total_app_storage_formatted": format_ukuran_byte(total_semua),
+        "disk_total_bytes": total_disk,
+        "disk_free_bytes": sisa_disk,
+        "disk_free_formatted": format_ukuran_byte(sisa_disk),
+    }
+
+
+def bersihkan_file_klip_lama(batas_hari: int = 30, bersihkan_temp: bool = True) -> dict:
+    waktu_sekarang = time.time()
+    detik_batas = batas_hari * 86400
+    berkas_terhapus = []
+    total_byte_dibebaskan = 0
+
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+
+    if os.path.exists(FOLDER_KLIP):
+        for akar, _, berkas_list in os.walk(FOLDER_KLIP):
+            for b in berkas_list:
+                jalur_lengkap = os.path.join(akar, b)
+                if not os.path.isfile(jalur_lengkap):
+                    continue
+                waktu_modifikasi = os.path.getmtime(jalur_lengkap)
+                usia_detik = waktu_sekarang - waktu_modifikasi
+                if usia_detik >= detik_batas or batas_hari == 0:
+                    ukuran = os.path.getsize(jalur_lengkap)
+                    try:
+                        os.remove(jalur_lengkap)
+                        total_byte_dibebaskan += ukuran
+                        berkas_terhapus.append(b)
+                        kursor.execute(
+                            "UPDATE video_clips SET status_process = 'Archived' WHERE file_path LIKE ?",
+                            (f"%{b}%",),
+                        )
+                    except Exception:
+                        pass
+
+    if bersihkan_temp and os.path.exists(FOLDER_SEMENTARA):
+        for akar, _, berkas_list in os.walk(FOLDER_SEMENTARA):
+            for b in berkas_list:
+                jalur_lengkap = os.path.join(akar, b)
+                if os.path.isfile(jalur_lengkap):
+                    ukuran = os.path.getsize(jalur_lengkap)
+                    try:
+                        os.remove(jalur_lengkap)
+                        total_byte_dibebaskan += ukuran
+                    except Exception:
+                        pass
+
+    koneksi.commit()
+    koneksi.close()
+
+    return {
+        "success": True,
+        "retention_days_limit": batas_hari,
+        "deleted_clips_count": len(berkas_terhapus),
+        "freed_bytes": total_byte_dibebaskan,
+        "freed_formatted": format_ukuran_byte(total_byte_dibebaskan),
+        "deleted_files_sample": berkas_terhapus[:10],
+    }
+
+
 def ambil_kuota_global_free():
     koneksi = buka_koneksi_db()
     kursor = koneksi.cursor()
@@ -1918,6 +2034,35 @@ async def app(scope, receive, send):
             {
                 "message": f"Batas kuota berhasil diatur menjadi {hasil['kuota_baru']} klip untuk semua pengguna Free.",
                 "data": hasil,
+            },
+        )
+        return
+
+    if metode_http == "GET" and jalur_url == "/api/admin/storage/info":
+        _, galat_admin = cek_hak_akses_admin(kamus_header)
+        if galat_admin:
+            await kirim_respon_json(send, galat_admin[0], galat_admin[1])
+            return
+        info_storage = ambil_info_penyimpanan_server()
+        await kirim_respon_json(send, 200, info_storage)
+        return
+
+    if metode_http == "POST" and jalur_url == "/api/admin/storage/purge":
+        _, galat_admin = cek_hak_akses_admin(kamus_header)
+        if galat_admin:
+            await kirim_respon_json(send, galat_admin[0], galat_admin[1])
+            return
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        batas_hari = int(muatan.get("days_old", 30))
+        bersihkan_temp = bool(muatan.get("clean_temp", True))
+        hasil_purge = bersihkan_file_klip_lama(batas_hari=batas_hari, bersihkan_temp=bersihkan_temp)
+        await kirim_respon_json(
+            send,
+            200,
+            {
+                "message": f"Pembersihan penyimpanan server berhasil ({hasil_purge['deleted_clips_count']} berkas klip dihapus, {hasil_purge['freed_formatted']} dibebaskan).",
+                "data": hasil_purge,
             },
         )
         return

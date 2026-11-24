@@ -20,6 +20,8 @@ from main import (
     ambil_pengaturan_sistem,
     perbarui_pengaturan_sistem,
     hitung_signature_midtrans,
+    ambil_info_penyimpanan_server,
+    bersihkan_file_klip_lama,
 )
 
 
@@ -343,6 +345,43 @@ class PengujianUnitSmartCut(unittest.TestCase):
         koneksi.execute("DELETE FROM transactions WHERE order_id = ?", (order_id,))
         koneksi.commit()
         koneksi.close()
+
+    def test_manajemen_penyimpanan_server_dan_purge(self):
+        token_admin = buat_token_sesi(
+            id_pengguna=self.id_admin,
+            email_pengguna="admin@smartcut.com",
+            status_akun="Premium",
+            peran_pengguna="admin",
+        )
+        # 1. Uji pemanggilan info penyimpanan server
+        kode_info, res_info = jalankan_korutin(
+            panggil_endpoint_uji("GET", "/api/admin/storage/info", token_jwt=token_admin)
+        )
+        self.assertEqual(kode_info, 200)
+        self.assertIn("clips_size_formatted", res_info)
+        self.assertIn("temp_size_formatted", res_info)
+        self.assertIn("disk_free_formatted", res_info)
+
+        # 2. Uji fungsi internal langsung
+        data_info_internal = ambil_info_penyimpanan_server()
+        self.assertIsInstance(data_info_internal, dict)
+
+        # 3. Uji endpoint pembersihan storage (purge)
+        kode_purge, res_purge = jalankan_korutin(
+            panggil_endpoint_uji(
+                "POST",
+                "/api/admin/storage/purge",
+                muatan_body={"days_old": 60, "clean_temp": True},
+                token_jwt=token_admin,
+            )
+        )
+        self.assertEqual(kode_purge, 200)
+        self.assertTrue(res_purge["data"]["success"])
+        self.assertEqual(res_purge["data"]["retention_days_limit"], 60)
+
+        # 4. Uji fungsi internal pembersihan langsung
+        hasil_bersih = bersihkan_file_klip_lama(batas_hari=999, bersihkan_temp=False)
+        self.assertTrue(hasil_bersih["success"])
 
 
 if __name__ == "__main__":

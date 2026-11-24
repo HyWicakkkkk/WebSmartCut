@@ -1,11 +1,11 @@
 # Dokumen Hasil Pengujian Unit Testing - Web SmartCut System
 
 **Tanggal Pengujian:** 24 November 2026  
-**Target Milestone:** Progress UTS / Milestone 85%  
+**Target Milestone:** Milestone 100% (Selesai Penuh 17/17 Use Case)  
 **Framework Pengujian:** Python `unittest` standard test runner  
 **Lokasi Berkas Pengujian:** `backend/test_unit.py`  
-**Hasil Keseluruhan:** 13 Kasus Uji (100% LULUS / PASS, 0 Galat, 0 Gagal)  
-**Waktu Eksekusi:** 11.646 detik  
+**Hasil Keseluruhan:** 14 Kasus Uji (100% LULUS / PASS, 0 Galat, 0 Gagal)  
+**Waktu Eksekusi:** 4.310 detik  
 
 ---
 
@@ -26,6 +26,7 @@
 | 11 | `test_audit_klip_admin` | `GET /api/admin/clips`, `ambil_daftar_klip_admin()` | UC-14 | LULUS |
 | 12 | `test_pengaturan_sistem_harga_dan_kuota` | `GET/POST /api/admin/config/settings`, `perbarui_pengaturan_sistem()` | UC-16, UC-17 | LULUS |
 | 13 | `test_integrasi_midtrans_snap_dan_webhook` | `POST /api/transactions/create-snap`, `POST /api/transactions/midtrans-webhook` | UC-06, UC-13, UC-16 | LULUS |
+| 14 | `test_manajemen_penyimpanan_server_dan_purge` | `GET /api/admin/storage/info`, `POST /api/admin/storage/purge` | UC-15 | LULUS |
 
 ---
 
@@ -115,6 +116,12 @@
 - **Kondisi Ekspektasi:** Token Snap berhasil dibuat dengan status `pending`; webhook dengan signature palsu ditolak dengan HTTP 403; webhook dengan signature SHA-512 asli diterima dengan HTTP 200, status transaksi berubah menjadi `success`, dan akun pengguna otomatis naik menjadi `Premium` (kuota 999).
 - **Hasil Aktual:** Seluruh tahapan pembuatan Snap Token, validasi keamanan SHA-512, dan aktivasi akun Premium berjalan sesuai spesifikasi Midtrans. Status: **LULUS**.
 
+### UT-14: `test_manajemen_penyimpanan_server_dan_purge`
+- **Tujuan:** Menguji fungsionalitas UC-15 (Menghapus File Klip Video Lama di Server), baik pengambilan metrik partisi penyimpanan (`storage/clips` dan `storage/temp`) maupun eksekusi pembersihan file kedaluwarsa (*purge retention policy*).
+- **Masukan Uji:** Request `GET /api/admin/storage/info` dan `POST /api/admin/storage/purge` dengan parameter `days_old=60` serta fungsi internal `bersihkan_file_klip_lama()`.
+- **Kondisi Ekspektasi:** HTTP 200 OK dengan laporan ukuran byte tersimpan, kapasitas disk bebas, jumlah file terhapus, dan status `success=True`.
+- **Hasil Aktual:** Metrik pembacaan storage presisi dan fungsi pembersihan file lama tereksekusi tanpa kesalahan. Status: **LULUS**.
+
 ---
 
 ## 3. Log Eksekusi Asli Runner
@@ -124,7 +131,9 @@ test_enkripsi_dan_verifikasi_sandi (test_unit.PengujianUnitSmartCut.test_enkrips
 test_format_waktu_menit_dan_jam (test_unit.PengujianUnitSmartCut.test_format_waktu_menit_dan_jam) ... ok
 test_hak_akses_admin_berhasil (test_unit.PengujianUnitSmartCut.test_hak_akses_admin_berhasil) ... ok
 test_hak_akses_bukan_admin_ditolak (test_unit.PengujianUnitSmartCut.test_hak_akses_bukan_admin_ditolak) ... ok
+test_integrasi_midtrans_snap_dan_webhook (test_unit.PengujianUnitSmartCut.test_integrasi_midtrans_snap_dan_webhook) ... ok
 test_login_user_dinonaktifkan_ditolak (test_unit.PengujianUnitSmartCut.test_login_user_dinonaktifkan_ditolak) ... ok
+test_manajemen_penyimpanan_server_dan_purge (test_unit.PengujianUnitSmartCut.test_manajemen_penyimpanan_server_dan_purge) ... ok
 test_pembuatan_dan_pembacaan_token_jwt (test_unit.PengujianUnitSmartCut.test_pembuatan_dan_pembacaan_token_jwt) ... ok
 test_pengaturan_sistem_harga_dan_kuota (test_unit.PengujianUnitSmartCut.test_pengaturan_sistem_harga_dan_kuota) ... ok
 test_perhitungan_rentang_segmen_klip (test_unit.PengujianUnitSmartCut.test_perhitungan_rentang_segmen_klip) ... ok
@@ -133,7 +142,7 @@ test_transaksi_admin_midtrans_dan_filter (test_unit.PengujianUnitSmartCut.test_t
 test_validasi_tautan_youtube_resmi_dan_pendek (test_unit.PengujianUnitSmartCut.test_validasi_tautan_youtube_resmi_dan_pendek) ... ok
 
 ----------------------------------------------------------------------
-Ran 12 tests in 15.437s
+Ran 14 tests in 4.310s
 
 OK
 ```
