@@ -941,7 +941,7 @@ export default function App() {
         } ${sidebarCollapsed ? 'md:w-16' : 'md:w-60'} w-60`}
       >
         {/* Brand Header */}
-        <div className="flex h-14 items-center gap-2.5 border-b border-zinc-200/80 px-3.5">
+        <div className={`flex h-14 items-center border-b border-zinc-200/80 ${sidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-3.5'}`}>
           <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-[#004D3E] text-white shadow-xs">
             <Scissors className="size-3.5" />
           </div>
@@ -981,7 +981,7 @@ export default function App() {
                     setTabAktif('studio');
                     setMobileMenuOpen(false);
                   }}
-                  className={`w-full flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                  className={`w-full flex items-center ${sidebarCollapsed ? 'justify-center px-0 py-2.5' : 'gap-2.5 px-2.5 py-2'} rounded-md text-[13px] font-medium transition-colors ${
                     tabAktif === 'studio'
                       ? 'bg-zinc-100 text-zinc-900 font-semibold'
                       : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
@@ -1000,14 +1000,14 @@ export default function App() {
                     setTabAktif('clips');
                     setMobileMenuOpen(false);
                   }}
-                  className={`w-full flex items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                  className={`w-full flex items-center ${sidebarCollapsed ? 'justify-center px-0 py-2.5' : 'justify-between gap-2.5 px-2.5 py-2'} rounded-md text-[13px] font-medium transition-colors ${
                     tabAktif === 'clips'
                       ? 'bg-zinc-100 text-zinc-900 font-semibold'
                       : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
                   }`}
                   title="Clip Library"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <div className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'gap-2.5 min-w-0'}`}>
                     <Film className={`size-4 shrink-0 ${tabAktif === 'clips' ? 'text-[#004D3E]' : 'text-zinc-500'}`} />
                     {!sidebarCollapsed && <span className="truncate">Clip Library</span>}
                   </div>
@@ -1026,7 +1026,7 @@ export default function App() {
                     setTabAktif('overview');
                     setMobileMenuOpen(false);
                   }}
-                  className={`w-full flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                  className={`w-full flex items-center ${sidebarCollapsed ? 'justify-center px-0 py-2.5' : 'gap-2.5 px-2.5 py-2'} rounded-md text-[13px] font-medium transition-colors ${
                     tabAktif === 'overview'
                       ? 'bg-zinc-100 text-zinc-900 font-semibold'
                       : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
@@ -1056,14 +1056,14 @@ export default function App() {
                       setTabAktif('users');
                       setMobileMenuOpen(false);
                     }}
-                    className={`w-full flex items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                    className={`w-full flex items-center ${sidebarCollapsed ? 'justify-center px-0 py-2.5' : 'justify-between gap-2.5 px-2.5 py-2'} rounded-md text-[13px] font-medium transition-colors ${
                       tabAktif === 'users'
                         ? 'bg-zinc-100 text-zinc-900 font-semibold'
                         : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
                     }`}
                     title="User Management"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'gap-2.5 min-w-0'}`}>
                       <Users className={`size-4 shrink-0 ${tabAktif === 'users' ? 'text-[#004D3E]' : 'text-zinc-500'}`} />
                       {!sidebarCollapsed && <span className="truncate">User Management</span>}
                     </div>
@@ -1081,14 +1081,14 @@ export default function App() {
                       setTabAktif('transactions');
                       setMobileMenuOpen(false);
                     }}
-                    className={`w-full flex items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                    className={`w-full flex items-center ${sidebarCollapsed ? 'justify-center px-0 py-2.5' : 'justify-between gap-2.5 px-2.5 py-2'} rounded-md text-[13px] font-medium transition-colors ${
                       tabAktif === 'transactions'
                         ? 'bg-zinc-100 text-zinc-900 font-semibold'
                         : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
                     }`}
                     title="Transaksi Pembayaran (UC-13)"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'gap-2.5 min-w-0'}`}>
                       <Wallet className={`size-4 shrink-0 ${tabAktif === 'transactions' ? 'text-[#004D3E]' : 'text-zinc-500'}`} />
                       {!sidebarCollapsed && <span className="truncate">Transaksi Midtrans</span>}
                     </div>
@@ -1101,14 +1101,14 @@ export default function App() {
                       setTabAktif('all_clips');
                       setMobileMenuOpen(false);
                     }}
-                    className={`w-full flex items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                    className={`w-full flex items-center ${sidebarCollapsed ? 'justify-center px-0 py-2.5' : 'justify-between gap-2.5 px-2.5 py-2'} rounded-md text-[13px] font-medium transition-colors ${
                       tabAktif === 'all_clips'
                         ? 'bg-zinc-100 text-zinc-900 font-semibold'
                         : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
                     }`}
                     title="Audit Klip Pengguna (UC-14)"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'gap-2.5 min-w-0'}`}>
                       <Layers className={`size-4 shrink-0 ${tabAktif === 'all_clips' ? 'text-[#004D3E]' : 'text-zinc-500'}`} />
                       {!sidebarCollapsed && <span className="truncate">Audit Klip User</span>}
                     </div>
@@ -1121,14 +1121,14 @@ export default function App() {
                       setTabAktif('storage');
                       setMobileMenuOpen(false);
                     }}
-                    className={`w-full flex items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                    className={`w-full flex items-center ${sidebarCollapsed ? 'justify-center px-0 py-2.5' : 'justify-between gap-2.5 px-2.5 py-2'} rounded-md text-[13px] font-medium transition-colors ${
                       tabAktif === 'storage'
                         ? 'bg-zinc-100 text-zinc-900 font-semibold'
                         : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
                     }`}
                     title="Penyimpanan Server (UC-15)"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'gap-2.5 min-w-0'}`}>
                       <HardDrive className={`size-4 shrink-0 ${tabAktif === 'storage' ? 'text-[#004D3E]' : 'text-zinc-500'}`} />
                       {!sidebarCollapsed && <span className="truncate">Penyimpanan Server</span>}
                     </div>
@@ -1169,34 +1169,59 @@ export default function App() {
         )}
 
         {/* User Profile Bar at Bottom */}
-        <div className="flex items-center gap-2 border-t border-zinc-200/80 p-2.5">
-          <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-[11px] font-semibold text-white">
-            {initials(dataPengguna.nama)}
-          </div>
-          {!sidebarCollapsed && (
-            <div className="min-w-0 flex-1 leading-tight">
-              <p className="truncate text-xs font-semibold text-zinc-900">{dataPengguna.nama}</p>
-              <p className="truncate text-[10px] text-zinc-400 font-mono">{dataPengguna.email}</p>
-            </div>
+        <div className={`border-t border-zinc-200/80 ${sidebarCollapsed ? 'flex flex-col items-center gap-2 py-3 px-1' : 'flex items-center gap-2 p-2.5'}`}>
+          {sidebarCollapsed ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(false)}
+                className="hidden md:flex size-8 shrink-0 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 transition"
+                title="Perluas Sidebar"
+              >
+                <PanelLeftOpen className="size-4" />
+              </button>
+              <div
+                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-xs font-semibold text-white shadow-xs cursor-default"
+                title={`${dataPengguna.nama} (${dataPengguna.email})`}
+              >
+                {initials(dataPengguna.nama)}
+              </div>
+              <button
+                type="button"
+                onClick={keluarAkun}
+                title="Logout"
+                className="size-8 shrink-0 flex items-center justify-center rounded-md text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+              >
+                <LogOut className="size-3.5" />
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-[11px] font-semibold text-white">
+                {initials(dataPengguna.nama)}
+              </div>
+              <div className="min-w-0 flex-1 leading-tight">
+                <p className="truncate text-xs font-semibold text-zinc-900">{dataPengguna.nama}</p>
+                <p className="truncate text-[10px] text-zinc-400 font-mono">{dataPengguna.email}</p>
+              </div>
+              <button
+                type="button"
+                onClick={keluarAkun}
+                title="Logout"
+                className="p-1.5 rounded text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+              >
+                <LogOut className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(true)}
+                className="hidden md:flex size-7 shrink-0 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 transition"
+                title="Ciutkan Sidebar"
+              >
+                <PanelLeftClose className="size-3.5" />
+              </button>
+            </>
           )}
-          {!sidebarCollapsed && (
-            <button
-              type="button"
-              onClick={keluarAkun}
-              title="Logout"
-              className="p-1.5 rounded text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-            >
-              <LogOut className="size-3.5" />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-            className="hidden md:flex size-7 shrink-0 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
-            title={sidebarCollapsed ? 'Perluas Sidebar' : 'Ciutkan Sidebar'}
-          >
-            {sidebarCollapsed ? <PanelLeftOpen className="size-3.5" /> : <PanelLeftClose className="size-3.5" />}
-          </button>
         </div>
       </aside>
 
@@ -1212,6 +1237,16 @@ export default function App() {
             >
               <Scissors className="size-4" />
             </button>
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(false)}
+                className="hidden md:flex p-1.5 rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 transition"
+                title="Perluas Sidebar"
+              >
+                <PanelLeftOpen className="size-4" />
+              </button>
+            )}
             <div className="flex items-center gap-1.5 text-xs text-zinc-500">
               <span className="font-medium text-zinc-400">SmartCut</span>
               <span>/</span>
