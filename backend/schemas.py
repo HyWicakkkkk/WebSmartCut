@@ -18,7 +18,9 @@ class UserResponse(BaseModel):
     user_id: int
     nama: str
     email: str
+    role: str = "user"
     account_status: str
+    is_active: int = 1
     sisa_kuota: int
     created_at: datetime
 
@@ -87,3 +89,25 @@ class VideoClipResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class AdminStatsResponse(BaseModel):
+    total_pengguna: int
+    total_klip_dibuat: int
+    pengguna_premium: int
+    pengguna_free: int
+    pengguna_aktif: int = 0
+    pengguna_banned: int = 0
+    total_transaksi_berhasil: int
+    estimasi_pendapatan_idr: int
+
+
+class AdminUserStatusUpdateRequest(BaseModel):
+    account_status: Optional[str] = None
+    is_active: Optional[int] = None
+    role: Optional[str] = None
+
+
+class AdminUserQuotaUpdateRequest(BaseModel):
+    tambah_kuota: Optional[int] = None
+    atur_kuota_langsung: Optional[int] = None

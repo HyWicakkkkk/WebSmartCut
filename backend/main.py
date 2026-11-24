@@ -14,48 +14,64 @@ import urllib.parse
 import yt_dlp
 import imageio_ffmpeg
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "smartcut.db")
-CLIPS_DIR = os.path.join(BASE_DIR, "storage", "clips")
-TEMP_DIR = os.path.join(BASE_DIR, "storage", "temp")
-os.makedirs(CLIPS_DIR, exist_ok=True)
-os.makedirs(TEMP_DIR, exist_ok=True)
+VERSI_APLIKASI = "0.5.0-50percent"
 
-FFMPEG_EXE = imageio_ffmpeg.get_ffmpeg_exe()
+FOLDER_UTAMA = os.path.dirname(os.path.abspath(__file__))
+LOKASI_DB = os.path.join(FOLDER_UTAMA, "smartcut.db")
+FOLDER_KLIP = os.path.join(FOLDER_UTAMA, "storage", "clips")
+FOLDER_SEMENTARA = os.path.join(FOLDER_UTAMA, "storage", "temp")
+os.makedirs(FOLDER_KLIP, exist_ok=True)
+os.makedirs(FOLDER_SEMENTARA, exist_ok=True)
 
-SECRET_KEY = os.getenv("JWT_SECRET_KEY", "smartcut-super-secret-jwt-key-2026")
-ACCESS_TOKEN_EXPIRE_HOURS = 24
+PATH_FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 
-EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
-YOUTUBE_REGEX = re.compile(
+KUNCI_RAHASIA_JWT = os.getenv("JWT_SECRET_KEY", "smartcut-kunci-rahasia-11241062")
+DURASI_SESI_JAM = 24
+
+POLA_EMAIL = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
+POLA_URL_YOUTUBE = re.compile(
     r"^(https?://)?(www\.|m\.|music\.)?(youtube\.com/(watch\?v=|shorts/|embed/)|youtu\.be/)([a-zA-Z0-9_-]{11})"
 )
 
 
-def get_db_conn():
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    return conn
+def buka_koneksi_db():
+    koneksi = sqlite3.connect(LOKASI_DB, check_same_thread=False)
+    koneksi.row_factory = sqlite3.Row
+    return koneksi
 
 
-def init_db():
-    conn = get_db_conn()
-    cur = conn.cursor()
+def migrasi_kolom_pengguna_baru(kursor):
+    kursor.execute("PRAGMA table_info(users)")
+    daftar_kolom = {baris["name"] for baris in kursor.fetchall()}
+    if "role" not in daftar_kolom:
+        kursor.execute("ALTER TABLE users ADD COLUMN role VARCHAR(20) NOT NULL DEFAULT 'user'")
+    if "is_active" not in daftar_kolom:
+        kursor.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
+        kursor.execute("UPDATE users SET is_active = 0 WHERE account_status = 'Banned'")
 
-    cur.execute("""
+
+def siapkan_tabel_db():
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+
+    kursor.execute("""
     CREATE TABLE IF NOT EXISTS users (
         user_id INTEGER PRIMARY KEY AUTOINCREMENT,
         nama VARCHAR(100) NOT NULL,
         email VARCHAR(100) UNIQUE NOT NULL,
         password_hash VARCHAR(255) NOT NULL,
+        role VARCHAR(20) NOT NULL DEFAULT 'user',
         account_status VARCHAR(20) NOT NULL DEFAULT 'Free',
+        is_active INTEGER NOT NULL DEFAULT 1,
         sisa_kuota INTEGER NOT NULL DEFAULT 2,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
     """)
 
-    cur.execute("""
+    migrasi_kolom_pengguna_baru(kursor)
+
+    kursor.execute("""
     CREATE TABLE IF NOT EXISTS video_clips (
         clip_id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL,
@@ -74,7 +90,7 @@ def init_db():
     )
     """)
 
-    cur.execute("""
+    kursor.execute("""
     CREATE TABLE IF NOT EXISTS transactions (
         transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
         order_id VARCHAR(100) UNIQUE NOT NULL,
@@ -88,7 +104,7 @@ def init_db():
     )
     """)
 
-    cur.execute("""
+    kursor.execute("""
     CREATE TABLE IF NOT EXISTS process_logs (
         log_id INTEGER PRIMARY KEY AUTOINCREMENT,
         clip_id INTEGER NOT NULL,
@@ -101,7 +117,7 @@ def init_db():
     )
     """)
 
-    cur.execute("""
+    kursor.execute("""
     CREATE TABLE IF NOT EXISTS system_configs (
         config_id INTEGER PRIMARY KEY AUTOINCREMENT,
         updated_by INTEGER,
@@ -111,240 +127,281 @@ def init_db():
     )
     """)
 
-    cur.execute(
+    kursor.execute(
         "INSERT OR IGNORE INTO system_configs (config_key, config_value) VALUES ('free_quota_limit', '2')"
     )
-    cur.execute(
+    kursor.execute(
         "INSERT OR IGNORE INTO system_configs (config_key, config_value) VALUES ('premium_price_idr', '39000')"
     )
-    conn.commit()
-    conn.close()
+    koneksi.commit()
+    koneksi.close()
 
 
-init_db()
+siapkan_tabel_db()
 
 
-def hash_password(password: str) -> str:
+def enkripsi_sandi(kata_sandi: str) -> str:
     try:
         import bcrypt
-        return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+        return bcrypt.hashpw(kata_sandi.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
     except Exception:
-        salt = os.urandom(16).hex()
-        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100000)
-        return f"$pbkdf2${salt}${dk.hex()}"
+        garam = os.urandom(16).hex()
+        hasil_hash = hashlib.pbkdf2_hmac("sha256", kata_sandi.encode("utf-8"), garam.encode("utf-8"), 100000)
+        return f"$pbkdf2${garam}${hasil_hash.hex()}"
 
 
-def verify_password(plain_password: str, stored_hash: str) -> bool:
-    if stored_hash.startswith("$pbkdf2$"):
-        parts = stored_hash.split("$")
-        if len(parts) != 4:
+def cek_kecocokan_sandi(sandi_input: str, hash_tersimpan: str) -> bool:
+    if hash_tersimpan.startswith("$pbkdf2$"):
+        bagian = hash_tersimpan.split("$")
+        if len(bagian) != 4:
             return False
-        salt = parts[2]
-        expected = parts[3]
-        dk = hashlib.pbkdf2_hmac("sha256", plain_password.encode("utf-8"), salt.encode("utf-8"), 100000)
-        return hmac.compare_digest(dk.hex(), expected)
+        garam = bagian[2]
+        target = bagian[3]
+        uji_hash = hashlib.pbkdf2_hmac("sha256", sandi_input.encode("utf-8"), garam.encode("utf-8"), 100000)
+        return hmac.compare_digest(uji_hash.hex(), target)
     try:
         import bcrypt
-        return bcrypt.checkpw(plain_password.encode("utf-8"), stored_hash.encode("utf-8"))
+        return bcrypt.checkpw(sandi_input.encode("utf-8"), hash_tersimpan.encode("utf-8"))
     except Exception:
         return False
 
 
-def _b64url_encode(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("utf-8")
+def seed_akun_admin_awal():
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    email_admin = "admin@smartcut.com"
+    kursor.execute("SELECT user_id, role FROM users WHERE email = ?", (email_admin,))
+    baris_admin = kursor.fetchone()
+    if not baris_admin:
+        sandi_admin_hash = enkripsi_sandi("admin123")
+        kursor.execute(
+            """
+            INSERT INTO users (nama, email, password_hash, role, account_status, is_active, sisa_kuota)
+            VALUES (?, ?, ?, 'admin', 'Premium', 1, 999)
+            """,
+            ("Administrator SmartCut", email_admin, sandi_admin_hash),
+        )
+    else:
+        kursor.execute(
+            "UPDATE users SET role = 'admin', account_status = 'Premium', is_active = 1 WHERE email = ?",
+            (email_admin,),
+        )
+    koneksi.commit()
+    koneksi.close()
 
 
-def _b64url_decode(s: str) -> bytes:
-    pad = "=" * ((4 - len(s) % 4) % 4)
-    return base64.urlsafe_b64decode(s + pad)
+seed_akun_admin_awal()
 
 
-def create_jwt_token(user_id: int, email: str, role: str) -> str:
-    header = {"alg": "HS256", "typ": "JWT"}
-    now = int(time.time())
-    payload = {
-        "sub": str(user_id),
-        "email": email,
-        "role": role,
-        "iat": now,
-        "exp": now + (ACCESS_TOKEN_EXPIRE_HOURS * 3600),
+def _kodekan_b64(data_byte: bytes) -> str:
+    return base64.urlsafe_b64encode(data_byte).rstrip(b"=").decode("utf-8")
+
+
+def _uraikan_b64(teks_b64: str) -> bytes:
+    ganjalan = "=" * ((4 - len(teks_b64) % 4) % 4)
+    return base64.urlsafe_b64decode(teks_b64 + ganjalan)
+
+
+def buat_token_sesi(id_pengguna: int, email_pengguna: str, status_akun: str, peran_pengguna: str = None) -> str:
+    kepala_token = {"alg": "HS256", "typ": "JWT"}
+    waktu_sekarang = int(time.time())
+    isi_muatan = {
+        "sub": str(id_pengguna),
+        "email": email_pengguna,
+        "role": peran_pengguna if peran_pengguna else status_akun,
+        "account_status": status_akun,
+        "iat": waktu_sekarang,
+        "exp": waktu_sekarang + (DURASI_SESI_JAM * 3600),
     }
-    h_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
-    p_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-    signing_input = f"{h_b64}.{p_b64}".encode("utf-8")
-    sig = hmac.new(SECRET_KEY.encode("utf-8"), signing_input, hashlib.sha256).digest()
-    return f"{h_b64}.{p_b64}.{_b64url_encode(sig)}"
+    bagian_satu = _kodekan_b64(json.dumps(kepala_token, separators=(",", ":")).encode("utf-8"))
+    bagian_dua = _kodekan_b64(json.dumps(isi_muatan, separators=(",", ":")).encode("utf-8"))
+    teks_tanda_tangan = f"{bagian_satu}.{bagian_dua}".encode("utf-8")
+    tanda_tangan = hmac.new(KUNCI_RAHASIA_JWT.encode("utf-8"), teks_tanda_tangan, hashlib.sha256).digest()
+    return f"{bagian_satu}.{bagian_dua}.{_kodekan_b64(tanda_tangan)}"
 
 
-def decode_jwt_token(token: str) -> dict:
-    parts = token.split(".")
-    if len(parts) != 3:
+def verifikasi_token_sesi(string_token: str) -> dict:
+    pecahan = string_token.split(".")
+    if len(pecahan) != 3:
         raise ValueError("Format token tidak valid")
-    signing_input = f"{parts[0]}.{parts[1]}".encode("utf-8")
-    expected_sig = _b64url_encode(
-        hmac.new(SECRET_KEY.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    teks_tanda_tangan = f"{pecahan[0]}.{pecahan[1]}".encode("utf-8")
+    tanda_tangan_valid = _kodekan_b64(
+        hmac.new(KUNCI_RAHASIA_JWT.encode("utf-8"), teks_tanda_tangan, hashlib.sha256).digest()
     )
-    if not hmac.compare_digest(parts[2], expected_sig):
+    if not hmac.compare_digest(pecahan[2], tanda_tangan_valid):
         raise ValueError("Signature JWT tidak valid")
-    payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
-    if payload.get("exp", 0) < int(time.time()):
+    isi_muatan = json.loads(_uraikan_b64(pecahan[1]).decode("utf-8"))
+    if isi_muatan.get("exp", 0) < int(time.time()):
         raise ValueError("Sesi token JWT telah berakhir")
-    return payload
+    return isi_muatan
 
 
-def validate_youtube_url(url: str) -> tuple[bool, str]:
-    if not url:
+def validasi_tautan_youtube(tautan: str) -> tuple[bool, str]:
+    if not tautan:
         return False, ""
-    match = YOUTUBE_REGEX.search(url.strip())
-    if not match:
+    cocok = POLA_URL_YOUTUBE.search(tautan.strip())
+    if not cocok:
         return False, ""
-    return True, match.group(5)
+    return True, cocok.group(5)
 
 
-def format_duration(seconds: int) -> str:
-    mins, secs = divmod(int(seconds or 0), 60)
-    hrs, mins = divmod(mins, 60)
-    if hrs > 0:
-        return f"{hrs:02d}:{mins:02d}:{secs:02d}"
-    return f"{mins:02d}:{secs:02d}"
+def format_waktu(total_detik: int) -> str:
+    menit, detik = divmod(int(total_detik or 0), 60)
+    jam, menit = divmod(menit, 60)
+    if jam > 0:
+        return f"{jam:02d}:{menit:02d}:{detik:02d}"
+    return f"{menit:02d}:{detik:02d}"
 
 
-def fetch_exact_youtube_duration(video_id: str) -> int:
-    watch_url = f"https://www.youtube.com/watch?v={video_id}"
+def ambil_durasi_asli_youtube(kode_video: str) -> int:
+    tautan_tonton = f"https://www.youtube.com/watch?v={kode_video}"
     try:
-        req = urllib.request.Request(
-            watch_url,
+        permintaan = urllib.request.Request(
+            tautan_tonton,
             headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
                 "Accept-Language": "id-ID,id;q=0.9,en-US;q=0.8",
             },
         )
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            html = resp.read().decode("utf-8", errors="ignore")
-            m = re.search(r'"lengthSeconds"\s*:\s*"(\d+)"', html)
-            if m:
-                return int(m.group(1))
-            m2 = re.search(r'"approxDurationMs"\s*:\s*"(\d+)"', html)
-            if m2:
-                return int(m2.group(1)) // 1000
+        with urllib.request.urlopen(permintaan, timeout=6) as respon:
+            halaman_html = respon.read().decode("utf-8", errors="ignore")
+            cari_detik = re.search(r'"lengthSeconds"\s*:\s*"(\d+)"', halaman_html)
+            if cari_detik:
+                return int(cari_detik.group(1))
+            cari_ms = re.search(r'"approxDurationMs"\s*:\s*"(\d+)"', halaman_html)
+            if cari_ms:
+                return int(cari_ms.group(1)) // 1000
     except Exception:
         pass
     return 0
 
 
-def extract_youtube_metadata(url: str) -> dict:
-    is_valid, video_id = validate_youtube_url(url)
-    if not is_valid:
+def ambil_info_video_youtube(tautan: str) -> dict:
+    apakah_valid, kode_video = validasi_tautan_youtube(tautan)
+    if not apakah_valid:
         raise ValueError("Hanya mendukung URL YouTube (youtube.com atau youtu.be)")
 
-    clean_url = f"https://www.youtube.com/watch?v={video_id}"
-    thumbnail_default = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    tautan_bersih = f"https://www.youtube.com/watch?v={kode_video}"
+    gambar_standar = f"https://i.ytimg.com/vi/{kode_video}/hqdefault.jpg"
 
-    title = f"YouTube Video ({video_id})"
-    author = "YouTube Creator"
-    thumb = thumbnail_default
+    judul_video = f"YouTube Video ({kode_video})"
+    nama_kanal = "YouTube Creator"
+    url_gambar = gambar_standar
 
     try:
-        oembed_url = f"https://www.youtube.com/oembed?url={urllib.parse.quote(clean_url)}&format=json"
-        req = urllib.request.Request(oembed_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            if resp.status == 200:
-                data = json.loads(resp.read().decode("utf-8"))
-                title = data.get("title") or title
-                author = data.get("author_name") or author
-                thumb = data.get("thumbnail_url") or thumb
+        tautan_oembed = f"https://www.youtube.com/oembed?url={urllib.parse.quote(tautan_bersih)}&format=json"
+        permintaan = urllib.request.Request(tautan_oembed, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(permintaan, timeout=5) as respon:
+            if respon.status == 200:
+                data_json = json.loads(respon.read().decode("utf-8"))
+                judul_video = data_json.get("title") or judul_video
+                nama_kanal = data_json.get("author_name") or nama_kanal
+                url_gambar = data_json.get("thumbnail_url") or url_gambar
     except Exception:
         pass
 
-    exact_seconds = fetch_exact_youtube_duration(video_id)
-    if exact_seconds <= 0:
-        exact_seconds = 180
+    detik_asli = ambil_durasi_asli_youtube(kode_video)
+    if detik_asli <= 0:
+        detik_asli = 180
 
     return {
         "valid": True,
-        "youtube_url": clean_url,
-        "video_id": video_id,
-        "video_title": title,
-        "channel_name": author,
-        "duration_seconds": exact_seconds,
-        "duration_formatted": format_duration(exact_seconds),
-        "thumbnail_url": thumb,
+        "youtube_url": tautan_bersih,
+        "video_id": kode_video,
+        "video_title": judul_video,
+        "channel_name": nama_kanal,
+        "duration_seconds": detik_asli,
+        "duration_formatted": format_waktu(detik_asli),
+        "thumbnail_url": url_gambar,
     }
 
 
-def calculate_contextual_viral_segment(video_id: str, total_duration: int, video_title: str, translate_id: bool) -> dict:
-    seed = sum(ord(c) for c in video_id)
-    clip_duration = 32 + (seed % 14)
-    heatmap_start = None
+def hitung_segmen_ramai(kode_video: str, durasi_total: int, judul_video: str, terjemahkan_id: bool) -> dict:
+    nilai_unik = sum(ord(karakter) for karakter in kode_video)
+    durasi_potong = 32 + (nilai_unik % 14)
+    titik_awal_heatmap = None
 
     try:
-        ydl_opts = {"quiet": True, "no_warnings": True, "skip_download": True, "socket_timeout": 8}
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
-            heatmap = info.get("heatmap")
-            if heatmap and isinstance(heatmap, list) and len(heatmap) > 0:
-                best_point = max(heatmap, key=lambda h: float(h.get("value", 0)))
-                peak_time = int(float(best_point.get("start_time", 0)))
-                if peak_time > 0:
-                    heatmap_start = max(0, peak_time - 5)
+        opsi_unduh = {"quiet": True, "no_warnings": True, "skip_download": True, "socket_timeout": 8}
+        with yt_dlp.YoutubeDL(opsi_unduh) as pengekstrak:
+            info_ekstrak = pengekstrak.extract_info(f"https://www.youtube.com/watch?v={kode_video}", download=False)
+            daftar_heatmap = info_ekstrak.get("heatmap")
+            if daftar_heatmap and isinstance(daftar_heatmap, list) and len(daftar_heatmap) > 0:
+                titik_tertinggi = max(daftar_heatmap, key=lambda item: float(item.get("value", 0)))
+                detik_puncak = int(float(titik_tertinggi.get("start_time", 0)))
+                if detik_puncak > 0:
+                    titik_awal_heatmap = max(0, detik_puncak - 5)
     except Exception:
         pass
 
-    if heatmap_start is not None and total_duration > clip_duration:
-        start_sec = min(heatmap_start, max(0, total_duration - clip_duration))
-        end_sec = min(total_duration, start_sec + clip_duration)
-        clip_duration = max(15, end_sec - start_sec)
-    elif total_duration <= clip_duration + 10:
-        start_sec = 0
-        end_sec = max(15, total_duration)
-        clip_duration = end_sec - start_sec
+    if titik_awal_heatmap is not None and durasi_total > durasi_potong:
+        detik_mulai = min(titik_awal_heatmap, max(0, durasi_total - durasi_potong))
+        detik_selesai = min(durasi_total, detik_mulai + durasi_potong)
+        durasi_potong = max(15, detik_selesai - detik_mulai)
+    elif durasi_total <= durasi_potong + 10:
+        detik_mulai = 0
+        detik_selesai = max(15, durasi_total)
+        durasi_potong = detik_selesai - detik_mulai
     else:
-        min_start = max(10, int(total_duration * 0.15))
-        max_start = max(min_start + 1, int(total_duration * 0.55))
-        start_sec = min_start + (seed % (max_start - min_start))
-        end_sec = min(total_duration, start_sec + clip_duration)
-        clip_duration = end_sec - start_sec
+        batas_bawah = max(10, int(durasi_total * 0.15))
+        batas_atas = max(batas_bawah + 1, int(durasi_total * 0.55))
+        detik_mulai = batas_bawah + (nilai_unik % (batas_atas - batas_bawah))
+        detik_selesai = min(durasi_total, detik_mulai + durasi_potong)
+        durasi_potong = detik_selesai - detik_mulai
 
-    ts_str = f"{format_duration(start_sec)} - {format_duration(end_sec)} ({clip_duration} Detik)"
+    label_rentang = f"{format_waktu(detik_mulai)} - {format_waktu(detik_selesai)} ({durasi_potong} Detik)"
 
-    if translate_id:
-        transcript = (
-            f"Segmen diambil pada rentang waktu {format_duration(start_sec)} hingga {format_duration(end_sec)} "
-            f"({clip_duration} detik) berdasarkan titik retensi tertinggi pada video \"{video_title}\". "
+    if terjemahkan_id:
+        ringkasan_teks = (
+            f"Segmen diambil pada rentang waktu {format_waktu(detik_mulai)} hingga {format_waktu(detik_selesai)} "
+            f"({durasi_potong} detik) berdasarkan titik retensi tertinggi pada video \"{judul_video}\". "
             f"Teks terjemahan Bahasa Indonesia telah disinkronkan pada segmen ini."
         )
     else:
-        transcript = (
-            f"Potongan klip diambil dari menit {format_duration(start_sec)} sampai {format_duration(end_sec)} "
-            f"({clip_duration} detik) yang teridentifikasi memiliki intensitas pembahasan tertinggi "
-            f"pada video \"{video_title}\"."
+        ringkasan_teks = (
+            f"Potongan klip diambil dari menit {format_waktu(detik_mulai)} sampai {format_waktu(detik_selesai)} "
+            f"({durasi_potong} detik) yang teridentifikasi memiliki intensitas pembahasan tertinggi "
+            f"pada video \"{judul_video}\"."
         )
 
     return {
-        "start_sec": start_sec,
-        "end_sec": end_sec,
-        "clip_duration": clip_duration,
-        "timestamp_str": ts_str,
-        "transcript": transcript,
+        "start_sec": detik_mulai,
+        "end_sec": detik_selesai,
+        "clip_duration": durasi_potong,
+        "timestamp_str": label_rentang,
+        "transcript": ringkasan_teks,
     }
 
 
-def download_and_cut_real_youtube_mp4(
-    video_id: str,
-    youtube_url: str,
-    output_path: str,
-    start_sec: int,
-    clip_duration: int,
-    has_watermark: bool,
+def potong_video_vertikal(
+    kode_video: str,
+    tautan_youtube: str,
+    lokasi_keluaran: str,
+    detik_mulai: int,
+    durasi_potong: int,
+    pakai_watermark: bool,
+    tambah_subtitle: bool = False,
+    terjemahkan_id: bool = False,
+    teks_subtitle: str = "",
 ) -> tuple[bool, str]:
-    raw_temp = os.path.join(TEMP_DIR, f"raw_{video_id}_{int(time.time())}.mp4")
+    berkas_sementara = os.path.join(FOLDER_SEMENTARA, f"mentah_{kode_video}_{int(time.time())}.mp4")
 
-    vf_filter = "scale=480:854:force_original_aspect_ratio=increase,crop=480:854,setsar=1"
-    if has_watermark:
-        vf_filter += ",drawbox=x=0:y=0:w=480:h=48:color=indigo@0.85:t=fill"
+    daftar_filter = ["scale=480:854:force_original_aspect_ratio=increase", "crop=480:854", "setsar=1"]
+    if pakai_watermark:
+        daftar_filter.append("drawbox=x=0:y=0:w=480:h=48:color=indigo@0.85:t=fill")
+        daftar_filter.append("drawtext=text='Web SmartCut (Free)':fontcolor=white:fontsize=16:x=16:y=16")
+
+    if tambah_subtitle and teks_subtitle:
+        cuplikan = teks_subtitle.replace("'", "").replace(":", "-").replace("\n", " ")[:65]
+        label_bahasa = "[ID] " if terjemahkan_id else "[SUB] "
+        teks_sub_bersih = f"{label_bahasa}{cuplikan}"
+        daftar_filter.append(f"drawbox=y=ih-120:color=black@0.7:width=iw:height=60:t=fill")
+        daftar_filter.append(f"drawtext=text='{teks_sub_bersih}':fontcolor=yellow:fontsize=15:x=(w-text_w)/2:y=h-100")
+
+    filter_visual = ",".join(daftar_filter)
 
     try:
-        ydl_opts = {
+        opsi_stream = {
             "format": (
                 "bestvideo[height<=480][ext=mp4]+bestaudio[format_note*=original][ext=m4a]/"
                 "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/"
@@ -354,32 +411,32 @@ def download_and_cut_real_youtube_mp4(
             "no_warnings": True,
             "socket_timeout": 15,
         }
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(youtube_url, download=False)
-            req_formats = info.get("requested_formats")
+        with yt_dlp.YoutubeDL(opsi_stream) as pengekstrak:
+            info_stream = pengekstrak.extract_info(tautan_youtube, download=False)
+            format_terpilih = info_stream.get("requested_formats")
 
-            if req_formats and len(req_formats) >= 2:
-                video_url = req_formats[0].get("url")
-                audio_url = req_formats[1].get("url")
-                cmd = [
-                    FFMPEG_EXE,
+            if format_terpilih and len(format_terpilih) >= 2:
+                stream_video = format_terpilih[0].get("url")
+                stream_audio = format_terpilih[1].get("url")
+                perintah_ffmpeg = [
+                    PATH_FFMPEG,
                     "-y",
                     "-ss",
-                    str(start_sec),
+                    str(detik_mulai),
                     "-i",
-                    video_url,
+                    stream_video,
                     "-ss",
-                    str(start_sec),
+                    str(detik_mulai),
                     "-i",
-                    audio_url,
+                    stream_audio,
                     "-t",
-                    str(clip_duration),
+                    str(durasi_potong),
                     "-map",
                     "0:v:0",
                     "-map",
                     "1:a:0",
                     "-vf",
-                    vf_filter,
+                    filter_visual,
                     "-c:v",
                     "libx264",
                     "-preset",
@@ -396,24 +453,24 @@ def download_and_cut_real_youtube_mp4(
                     "2",
                     "-movflags",
                     "+faststart",
-                    output_path,
+                    lokasi_keluaran,
                 ]
-                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
-                if res.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 20000:
+                hasil_proses = subprocess.run(perintah_ffmpeg, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+                if hasil_proses.returncode == 0 and os.path.exists(lokasi_keluaran) and os.path.getsize(lokasi_keluaran) > 20000:
                     return True, "Sukses memotong video & audio asli YouTube (9:16)"
-            elif info.get("url"):
-                stream_url = info.get("url")
-                cmd = [
-                    FFMPEG_EXE,
+            elif info_stream.get("url"):
+                stream_tunggal = info_stream.get("url")
+                perintah_ffmpeg = [
+                    PATH_FFMPEG,
                     "-y",
                     "-ss",
-                    str(start_sec),
+                    str(detik_mulai),
                     "-i",
-                    stream_url,
+                    stream_tunggal,
                     "-t",
-                    str(clip_duration),
+                    str(durasi_potong),
                     "-vf",
-                    vf_filter,
+                    filter_visual,
                     "-c:v",
                     "libx264",
                     "-preset",
@@ -430,37 +487,37 @@ def download_and_cut_real_youtube_mp4(
                     "2",
                     "-movflags",
                     "+faststart",
-                    output_path,
+                    lokasi_keluaran,
                 ]
-                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
-                if res.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 20000:
+                hasil_proses = subprocess.run(perintah_ffmpeg, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+                if hasil_proses.returncode == 0 and os.path.exists(lokasi_keluaran) and os.path.getsize(lokasi_keluaran) > 20000:
                     return True, "Sukses memotong video & audio asli YouTube (9:16)"
     except Exception:
         pass
 
     try:
-        ydl_opts_range = {
+        opsi_rentang = {
             "format": "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best",
             "merge_output_format": "mp4",
-            "outtmpl": raw_temp,
+            "outtmpl": berkas_sementara,
             "quiet": True,
             "no_warnings": True,
-            "ffmpeg_location": FFMPEG_EXE,
-            "download_ranges": yt_dlp.utils.download_range_func(None, [(start_sec, start_sec + clip_duration)]),
+            "ffmpeg_location": PATH_FFMPEG,
+            "download_ranges": yt_dlp.utils.download_range_func(None, [(detik_mulai, detik_mulai + durasi_potong)]),
         }
-        with yt_dlp.YoutubeDL(ydl_opts_range) as ydl:
-            ydl.download([youtube_url])
+        with yt_dlp.YoutubeDL(opsi_rentang) as pengekstrak:
+            pengekstrak.download([tautan_youtube])
 
-        if os.path.exists(raw_temp) and os.path.getsize(raw_temp) > 10000:
-            cmd2 = [
-                FFMPEG_EXE,
+        if os.path.exists(berkas_sementara) and os.path.getsize(berkas_sementara) > 10000:
+            perintah_cadangan = [
+                PATH_FFMPEG,
                 "-y",
                 "-i",
-                raw_temp,
+                berkas_sementara,
                 "-t",
-                str(clip_duration),
+                str(durasi_potong),
                 "-vf",
-                vf_filter,
+                filter_visual,
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -475,73 +532,76 @@ def download_and_cut_real_youtube_mp4(
                 "128k",
                 "-movflags",
                 "+faststart",
-                output_path,
+                lokasi_keluaran,
             ]
-            res2 = subprocess.run(cmd2, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+            hasil_cadangan = subprocess.run(perintah_cadangan, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
             try:
-                os.remove(raw_temp)
+                os.remove(berkas_sementara)
             except Exception:
                 pass
-            if res2.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 20000:
+            if hasil_cadangan.returncode == 0 and os.path.exists(lokasi_keluaran) and os.path.getsize(lokasi_keluaran) > 20000:
                 return True, "Sukses memotong segmen YouTube 9:16 via yt-dlp & FFMPEG"
-    except Exception as e:
-        return False, f"Gagal mengekstrak stream YouTube: {str(e)[:200]}"
+    except Exception as galat:
+        return False, f"Gagal mengekstrak stream YouTube: {str(galat)[:200]}"
 
     return False, "Gagal merender video dari YouTube."
 
 
-def background_worker_process_clip(
-    clip_id: int,
-    video_id: str,
-    youtube_url: str,
-    video_title: str,
-    duration_seconds: int,
-    is_free_user: bool,
-    add_subtitle: bool,
-    translate_id: bool,
+def proses_klip_latar_belakang(
+    id_klip: int,
+    kode_video: str,
+    tautan_youtube: str,
+    judul_video: str,
+    durasi_detik: int,
+    apakah_akun_free: bool,
+    tambah_subtitle: bool,
+    terjemahkan_id: bool,
 ):
-    conn = get_db_conn()
-    cur = conn.cursor()
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
     try:
-        t0 = time.time()
-        seg = calculate_contextual_viral_segment(
-            video_id=video_id,
-            total_duration=duration_seconds,
-            video_title=video_title,
-            translate_id=translate_id,
+        waktu_mulai_1 = time.time()
+        data_segmen = hitung_segmen_ramai(
+            kode_video=kode_video,
+            durasi_total=durasi_detik,
+            judul_video=judul_video,
+            terjemahkan_id=terjemahkan_id,
         )
         time.sleep(0.4)
-        ms1 = int((time.time() - t0) * 1000)
-        cur.execute(
+        durasi_ms_1 = int((time.time() - waktu_mulai_1) * 1000)
+        kursor.execute(
             "INSERT INTO process_logs (clip_id, process_type, status, execution_time_ms) VALUES (?, ?, ?, ?)",
-            (clip_id, f"1. Deteksi Segmen Potensial ({seg['timestamp_str']})", "Success", ms1),
+            (id_klip, f"1. Deteksi Segmen Potensial ({data_segmen['timestamp_str']})", "Success", durasi_ms_1),
         )
-        conn.commit()
+        koneksi.commit()
 
-        t1 = time.time()
-        filename = f"smartcut_clip_{clip_id}_{video_id}.mp4"
-        output_path = os.path.join(CLIPS_DIR, filename)
+        waktu_mulai_2 = time.time()
+        nama_berkas = f"smartcut_clip_{id_klip}_{kode_video}.mp4"
+        lokasi_simpan = os.path.join(FOLDER_KLIP, nama_berkas)
 
-        ok, msg = download_and_cut_real_youtube_mp4(
-            video_id=video_id,
-            youtube_url=youtube_url,
-            output_path=output_path,
-            start_sec=seg["start_sec"],
-            clip_duration=seg["clip_duration"],
-            has_watermark=is_free_user,
+        berhasil, pesan_status = potong_video_vertikal(
+            kode_video=kode_video,
+            tautan_youtube=tautan_youtube,
+            lokasi_keluaran=lokasi_simpan,
+            detik_mulai=data_segmen["start_sec"],
+            durasi_potong=data_segmen["clip_duration"],
+            pakai_watermark=apakah_akun_free,
+            tambah_subtitle=tambah_subtitle,
+            terjemahkan_id=terjemahkan_id,
+            teks_subtitle=data_segmen.get("transcript", ""),
         )
-        ms2 = int((time.time() - t1) * 1000)
+        durasi_ms_2 = int((time.time() - waktu_mulai_2) * 1000)
 
-        if ok:
-            cur.execute(
+        if berhasil:
+            kursor.execute(
                 "INSERT INTO process_logs (clip_id, process_type, status, execution_time_ms) VALUES (?, ?, ?, ?)",
-                (clip_id, "2. Ekstraksi Audio/Video YouTube (yt-dlp)", "Success", ms2 // 2),
+                (id_klip, "2. Ekstraksi Audio/Video YouTube (yt-dlp)", "Success", durasi_ms_2 // 2),
             )
-            cur.execute(
+            kursor.execute(
                 "INSERT INTO process_logs (clip_id, process_type, status, execution_time_ms) VALUES (?, ?, ?, ?)",
-                (clip_id, "3. Crop 9:16 & Render Audio AAC (FFMPEG)", "Success", ms2 - (ms2 // 2)),
+                (id_klip, "3. Crop 9:16 & Render Audio AAC (FFMPEG)", "Success", durasi_ms_2 - (durasi_ms_2 // 2)),
             )
-            cur.execute(
+            kursor.execute(
                 """
                 UPDATE video_clips
                 SET file_path = ?, transcript_text = ?, segment_timestamp = ?,
@@ -550,43 +610,43 @@ def background_worker_process_clip(
                 WHERE clip_id = ?
                 """,
                 (
-                    filename,
-                    seg["transcript"],
-                    seg["timestamp_str"],
-                    1 if is_free_user else 0,
-                    1 if add_subtitle else 0,
-                    "id" if translate_id else "orig",
-                    clip_id,
+                    nama_berkas,
+                    data_segmen["transcript"],
+                    data_segmen["timestamp_str"],
+                    1 if apakah_akun_free else 0,
+                    1 if tambah_subtitle else 0,
+                    "id" if terjemahkan_id else "orig",
+                    id_klip,
                 ),
             )
         else:
-            cur.execute(
+            kursor.execute(
                 "UPDATE video_clips SET status_process = 'Failed' WHERE clip_id = ?",
-                (clip_id,),
+                (id_klip,),
             )
-            cur.execute(
+            kursor.execute(
                 "INSERT INTO process_logs (clip_id, process_type, status, error_message, execution_time_ms) VALUES (?, ?, ?, ?, ?)",
-                (clip_id, "Ekstraksi & Render FFMPEG", "Failed", msg, ms2),
+                (id_klip, "Ekstraksi & Render FFMPEG", "Failed", pesan_status, durasi_ms_2),
             )
-        conn.commit()
+        koneksi.commit()
     finally:
-        conn.close()
+        koneksi.close()
 
 
-def get_clip_dict(conn, clip_row) -> dict:
-    cur = conn.cursor()
-    cur.execute(
+def susun_data_klip(koneksi, baris_klip) -> dict:
+    kursor = koneksi.cursor()
+    kursor.execute(
         "SELECT * FROM process_logs WHERE clip_id = ? ORDER BY log_id ASC",
-        (clip_row["clip_id"],),
+        (baris_klip["clip_id"],),
     )
-    logs = [dict(r) for r in cur.fetchall()]
-    d = dict(clip_row)
-    d["download_url"] = f"/api/videos/download/{d['clip_id']}" if d.get("file_path") else None
-    d["logs"] = logs
-    return d
+    daftar_log = [dict(baris) for baris in kursor.fetchall()]
+    objek_klip = dict(baris_klip)
+    objek_klip["download_url"] = f"/api/videos/download/{objek_klip['clip_id']}" if objek_klip.get("file_path") else None
+    objek_klip["logs"] = daftar_log
+    return objek_klip
 
 
-SWAGGER_HTML = """<!DOCTYPE html>
+HALAMAN_SWAGGER = """<!DOCTYPE html>
 <html>
 <head>
   <title>Web SmartCut API</title>
@@ -608,87 +668,460 @@ window.onload = function() {
 </body>
 </html>"""
 
-OPENAPI_SPEC = {
+SPESIFIKASI_OPENAPI = {
     "openapi": "3.0.2",
     "info": {
         "title": "Web SmartCut API",
-        "version": "1.0.0",
-        "description": "Backend REST API Web SmartCut",
+        "version": VERSI_APLIKASI,
+        "description": "Dokumentasi Endpoint REST API Web SmartCut",
     },
     "paths": {
-        "/api/auth/register": {"post": {"summary": "Registrasi Akun Baru"}},
-        "/api/auth/login": {"post": {"summary": "Login Pengguna"}},
-        "/api/auth/me": {"get": {"summary": "Profil & Sisa Kuota Pengguna"}},
-        "/api/videos/validate-url": {"post": {"summary": "Validasi URL YouTube & Ambil Metadata"}},
-        "/api/videos/create-clip": {"post": {"summary": "Pembuatan Klip Video 9:16"}},
+        "/api/auth/register": {"post": {"summary": "Registrasi Akun Pengguna Baru"}},
+        "/api/auth/login": {"post": {"summary": "Login & Pembuatan Token Sesi JWT"}},
+        "/api/auth/me": {"get": {"summary": "Informasi Profil & Sisa Kuota Pengguna"}},
+        "/api/videos/validate-url": {"post": {"summary": "Validasi Tautan YouTube & Ekstraksi Metadata"}},
+        "/api/videos/create-clip": {"post": {"summary": "Pemrosesan Klip Video Vertikal 9:16"}},
         "/api/videos/my-clips": {"get": {"summary": "Daftar Riwayat Klip Pengguna"}},
-        "/api/videos/download/{clip_id}": {"get": {"summary": "Unduh File Klip Video (.mp4)"}},
-        "/api/transactions/simulate-upgrade": {"post": {"summary": "Upgrade Akun ke Premium"}},
+        "/api/videos/download/{clip_id}": {"get": {"summary": "Unduh Berkas Video MP4"}},
+        "/api/transactions/simulate-upgrade": {"post": {"summary": "Simulasi Upgrade Akun ke Premium"}},
+        "/api/admin/stats": {"get": {"summary": "Dashboard Statistik Sistem (Admin Only - UC-09)"}},
+        "/api/admin/users": {"get": {"summary": "Daftar Pengguna Terpaginasi & Pencarian (Admin Only - UC-10)"}},
+        "/api/admin/users/{user_id}/status": {"patch": {"summary": "Ubah Status Akun Free/Premium & Aktif/Banned (Admin Only - UC-11 & UC-12)"}},
+        "/api/admin/users/{user_id}/quota": {"patch": {"summary": "Tambah atau Atur Ulang Kuota Klip Pengguna (Admin Only)"}},
+        "/api/admin/users/{user_id}": {"delete": {"summary": "Hapus Akun Pengguna (Admin Only)"}},
     },
 }
 
 
-async def read_body(receive) -> bytes:
-    body = b""
+async def baca_isi_request(receive) -> bytes:
+    isi_body = b""
     while True:
-        message = await receive()
-        body += message.get("body", b"")
-        if not message.get("more_body", False):
+        pesan = await receive()
+        isi_body += pesan.get("body", b"")
+        if not pesan.get("more_body", False):
             break
-    return body
+    return isi_body
 
 
-async def send_json(send, status_code: int, payload):
-    data = json.dumps(payload, default=str).encode("utf-8")
-    headers = [
+async def kirim_respon_json(send, kode_status: int, muatan_data):
+    data_terkode = json.dumps(muatan_data, default=str).encode("utf-8")
+    daftar_header = [
         (b"content-type", b"application/json; charset=utf-8"),
         (b"access-control-allow-origin", b"*"),
-        (b"access-control-allow-methods", b"GET, POST, PUT, DELETE, OPTIONS"),
+        (b"access-control-allow-methods", b"GET, POST, PUT, PATCH, DELETE, OPTIONS"),
         (b"access-control-allow-headers", b"*"),
     ]
-    await send({"type": "http.response.start", "status": status_code, "headers": headers})
-    await send({"type": "http.response.body", "body": data})
+    await send({"type": "http.response.start", "status": kode_status, "headers": daftar_header})
+    await send({"type": "http.response.body", "body": data_terkode})
 
 
-def authenticate_request(headers_dict: dict):
-    auth_header = headers_dict.get("authorization", "")
-    if not auth_header.startswith("Bearer "):
+def cek_otorisasi_pengguna(kamus_header: dict):
+    header_auth = kamus_header.get("authorization", "")
+    if not header_auth.startswith("Bearer "):
         return None, (401, {"detail": "Token otentikasi tidak ditemukan."})
-    token = auth_header.split(" ", 1)[1].strip()
+    string_token = header_auth.split(" ", 1)[1].strip()
     try:
-        payload = decode_jwt_token(token)
-        user_id = int(payload["sub"])
-    except Exception as e:
-        return None, (401, {"detail": str(e)})
+        muatan = verifikasi_token_sesi(string_token)
+        id_pengguna = int(muatan["sub"])
+    except Exception as galat:
+        return None, (401, {"detail": str(galat)})
 
-    conn = get_db_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
-    user = cur.fetchone()
-    conn.close()
-    if not user:
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    kursor.execute("SELECT * FROM users WHERE user_id = ?", (id_pengguna,))
+    baris_pengguna = kursor.fetchone()
+    koneksi.close()
+    if not baris_pengguna:
         return None, (401, {"detail": "Pengguna tidak ditemukan."})
-    if user["account_status"] == "Banned":
-        return None, (403, {"detail": "Akun Anda dinonaktifkan"})
-    return dict(user), None
+    data_pengguna = dict(baris_pengguna)
+    if int(data_pengguna.get("is_active", 1)) == 0 or data_pengguna.get("account_status") == "Banned":
+        return None, (403, {"detail": "Akun Anda telah dinonaktifkan oleh administrator"})
+    return data_pengguna, None
+
+
+def cek_hak_akses_admin(kamus_header: dict):
+    data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)
+    if galat_auth:
+        return None, galat_auth
+    if data_pengguna.get("role") != "admin":
+        return None, (403, {"detail": "Akses ditolak: Hanya administrator yang diizinkan"})
+    return data_pengguna, None
+
+
+def ambil_statistik_admin() -> dict:
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+
+    kursor.execute("SELECT COUNT(*) AS total FROM users")
+    total_pengguna = int(kursor.fetchone()["total"])
+
+    kursor.execute("SELECT COUNT(*) AS total FROM video_clips")
+    total_klip_dibuat = int(kursor.fetchone()["total"])
+
+    kursor.execute("SELECT COUNT(*) AS total FROM users WHERE account_status = 'Premium' AND role != 'admin'")
+    pengguna_premium = int(kursor.fetchone()["total"])
+
+    kursor.execute("SELECT COUNT(*) AS total FROM users WHERE account_status = 'Free' AND role != 'admin'")
+    pengguna_free = int(kursor.fetchone()["total"])
+
+    kursor.execute("SELECT COUNT(*) AS total FROM users WHERE is_active = 1")
+    pengguna_aktif = int(kursor.fetchone()["total"])
+
+    kursor.execute("SELECT COUNT(*) AS total FROM users WHERE is_active = 0")
+    pengguna_banned = int(kursor.fetchone()["total"])
+
+    kursor.execute("SELECT COUNT(*) AS total, COALESCE(SUM(amount), 0) AS nominal FROM transactions WHERE payment_status = 'Success'")
+    baris_trx = kursor.fetchone()
+    total_transaksi_berhasil = int(baris_trx["total"])
+    nominal_transaksi = int(float(baris_trx["nominal"] or 0))
+
+    kursor.execute("SELECT COUNT(*) AS total FROM users WHERE account_status = 'Premium' AND role != 'admin'")
+    premium_berbayar = int(kursor.fetchone()["total"])
+    estimasi_pendapatan_idr = max(nominal_transaksi, premium_berbayar * 39000)
+
+    koneksi.close()
+    return {
+        "total_pengguna": total_pengguna,
+        "total_klip_dibuat": total_klip_dibuat,
+        "pengguna_premium": pengguna_premium,
+        "pengguna_free": pengguna_free,
+        "pengguna_aktif": pengguna_aktif,
+        "pengguna_banned": pengguna_banned,
+        "total_transaksi_berhasil": total_transaksi_berhasil,
+        "estimasi_pendapatan_idr": estimasi_pendapatan_idr,
+    }
+
+
+def ambil_daftar_pengguna_admin(
+    kata_kunci: str = "",
+    filter_role: str = "",
+    filter_status: str = "",
+    batas: int = 50,
+    posisi: int = 0,
+) -> list:
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+
+    daftar_syarat = []
+    daftar_parameter = []
+
+    if kata_kunci:
+        pola_cari = f"%{kata_kunci.strip()}%"
+        daftar_syarat.append("(u.nama LIKE ? OR u.email LIKE ?)")
+        daftar_parameter.extend([pola_cari, pola_cari])
+
+    if filter_role in ("admin", "user"):
+        daftar_syarat.append("u.role = ?")
+        daftar_parameter.append(filter_role)
+
+    if filter_status in ("Free", "Premium"):
+        daftar_syarat.append("u.account_status = ?")
+        daftar_parameter.append(filter_status)
+
+    klausa_where = f"WHERE {' AND '.join(daftar_syarat)}" if daftar_syarat else ""
+    kueri = f"""
+        SELECT
+            u.user_id,
+            u.nama,
+            u.email,
+            u.role,
+            u.account_status,
+            u.is_active,
+            u.sisa_kuota,
+            u.created_at,
+            u.updated_at,
+            (SELECT COUNT(*) FROM video_clips vc WHERE vc.user_id = u.user_id) AS jumlah_klip
+        FROM users u
+        {klausa_where}
+        ORDER BY u.user_id ASC
+        LIMIT ? OFFSET ?
+    """
+    daftar_parameter.extend([max(1, int(batas)), max(0, int(posisi))])
+    kursor.execute(kueri, tuple(daftar_parameter))
+    daftar_pengguna = [dict(baris) for baris in kursor.fetchall()]
+    koneksi.close()
+    return daftar_pengguna
+
+
+def perbarui_status_pengguna(
+    id_target: int,
+    status_akun_baru: str = None,
+    status_aktif_baru: int = None,
+    peran_baru: str = None,
+):
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    kursor.execute("SELECT * FROM users WHERE user_id = ?", (int(id_target),))
+    baris_target = kursor.fetchone()
+    if not baris_target:
+        koneksi.close()
+        return None, (404, {"detail": "Pengguna tidak ditemukan"})
+
+    data_target = dict(baris_target)
+    apakah_admin_utama = data_target["email"].lower() == "admin@smartcut.com"
+
+    status_akun_akhir = data_target["account_status"]
+    status_aktif_akhir = int(data_target.get("is_active", 1))
+    peran_akhir = data_target.get("role", "user")
+    kuota_akhir = int(data_target.get("sisa_kuota", 2))
+
+    if status_akun_baru is not None:
+        if peran_akhir == "admin" or apakah_admin_utama:
+            koneksi.close()
+            return None, (400, {"detail": "Status akun Administrator tidak dapat diubah (Admin memiliki hak akses sistem penuh)"})
+        if status_akun_baru not in ("Free", "Premium"):
+            koneksi.close()
+            return None, (400, {"detail": "Status akun harus 'Free' atau 'Premium'"})
+        status_akun_akhir = status_akun_baru
+        if status_akun_akhir == "Premium" and kuota_akhir < 999:
+            kuota_akhir = 999
+        elif status_akun_akhir == "Free" and kuota_akhir > 10:
+            kuota_akhir = 2
+
+    if status_aktif_baru is not None:
+        nilai_aktif = 1 if int(status_aktif_baru) else 0
+        if apakah_admin_utama and nilai_aktif == 0:
+            koneksi.close()
+            return None, (400, {"detail": "Akun administrator utama tidak boleh dinonaktifkan"})
+        status_aktif_akhir = nilai_aktif
+
+    if peran_baru is not None:
+        if peran_baru not in ("user", "admin"):
+            koneksi.close()
+            return None, (400, {"detail": "Role harus 'user' atau 'admin'"})
+        if apakah_admin_utama and peran_baru != "admin":
+            koneksi.close()
+            return None, (400, {"detail": "Role administrator utama tidak boleh diubah"})
+        peran_akhir = peran_baru
+
+    kursor.execute(
+        """
+        UPDATE users
+        SET account_status = ?, is_active = ?, role = ?, sisa_kuota = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = ?
+        """,
+        (status_akun_akhir, status_aktif_akhir, peran_akhir, kuota_akhir, int(id_target)),
+    )
+    koneksi.commit()
+    kursor.execute(
+        """
+        SELECT user_id, nama, email, role, account_status, is_active, sisa_kuota, created_at, updated_at,
+               (SELECT COUNT(*) FROM video_clips vc WHERE vc.user_id = users.user_id) AS jumlah_klip
+        FROM users WHERE user_id = ?
+        """,
+        (int(id_target),),
+    )
+    data_terbaru = dict(kursor.fetchone())
+    koneksi.close()
+    return data_terbaru, None
+
+
+def perbarui_kuota_pengguna(id_target: int, tambah_kuota: int = None, atur_kuota_langsung: int = None):
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    kursor.execute("SELECT * FROM users WHERE user_id = ?", (int(id_target),))
+    baris_target = kursor.fetchone()
+    if not baris_target:
+        koneksi.close()
+        return None, (404, {"detail": "Pengguna tidak ditemukan"})
+
+    kuota_sekarang = int(baris_target["sisa_kuota"])
+    if atur_kuota_langsung is not None:
+        kuota_baru = max(0, int(atur_kuota_langsung))
+    else:
+        penambahan = int(tambah_kuota) if tambah_kuota is not None else 5
+        kuota_baru = max(0, kuota_sekarang + penambahan)
+
+    kursor.execute(
+        "UPDATE users SET sisa_kuota = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?",
+        (kuota_baru, int(id_target)),
+    )
+    koneksi.commit()
+    kursor.execute(
+        """
+        SELECT user_id, nama, email, role, account_status, is_active, sisa_kuota, created_at, updated_at,
+               (SELECT COUNT(*) FROM video_clips vc WHERE vc.user_id = users.user_id) AS jumlah_klip
+        FROM users WHERE user_id = ?
+        """,
+        (int(id_target),),
+    )
+    data_terbaru = dict(kursor.fetchone())
+    koneksi.close()
+    return data_terbaru, None
+
+
+def hapus_data_pengguna(id_target: int, id_admin_eksekutor: int = None):
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    kursor.execute("SELECT * FROM users WHERE user_id = ?", (int(id_target),))
+    baris_target = kursor.fetchone()
+    if not baris_target:
+        koneksi.close()
+        return None, (404, {"detail": "Pengguna tidak ditemukan"})
+
+    data_target = dict(baris_target)
+    if data_target["email"].lower() == "admin@smartcut.com":
+        koneksi.close()
+        return None, (400, {"detail": "Akun administrator utama tidak boleh dihapus"})
+
+    if id_admin_eksekutor is not None and int(id_target) == int(id_admin_eksekutor):
+        koneksi.close()
+        return None, (400, {"detail": "Anda tidak dapat menghapus akun yang sedang digunakan"})
+
+    kcursor = kursor
+    kursor.execute(
+        "DELETE FROM process_logs WHERE clip_id IN (SELECT clip_id FROM video_clips WHERE user_id = ?)",
+        (int(id_target),),
+    )
+    kursor.execute("DELETE FROM video_clips WHERE user_id = ?", (int(id_target),))
+    kursor.execute("DELETE FROM transactions WHERE user_id = ?", (int(id_target),))
+    kursor.execute("DELETE FROM users WHERE user_id = ?", (int(id_target),))
+    koneksi.commit()
+    koneksi.close()
+    return {"message": f"Pengguna {data_target['email']} berhasil dihapus", "deleted_user_id": int(id_target)}, None
+
+
+def ambil_pengaturan_sistem():
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    kursor.execute("SELECT config_key, config_value FROM system_configs")
+    baris_semua = kursor.fetchall()
+    koneksi.close()
+    hasil = {}
+    for b in baris_semua:
+        hasil[b["config_key"]] = b["config_value"]
+    return {
+        "free_quota_limit": int(hasil.get("free_quota_limit", 2)),
+        "premium_price_idr": int(float(hasil.get("premium_price_idr", 39000))),
+    }
+
+
+def perbarui_pengaturan_sistem(free_quota: int = None, premium_price: int = None):
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    terdampak_user = 0
+    if free_quota is not None:
+        q_bersih = max(0, int(free_quota))
+        kursor.execute(
+            "INSERT INTO system_configs (config_key, config_value) VALUES ('free_quota_limit', ?) "
+            "ON CONFLICT(config_key) DO UPDATE SET config_value = ?, updated_at = CURRENT_TIMESTAMP",
+            (str(q_bersih), str(q_bersih)),
+        )
+        kursor.execute(
+            "UPDATE users SET sisa_kuota = ?, updated_at = CURRENT_TIMESTAMP WHERE account_status = 'Free'",
+            (q_bersih,),
+        )
+        terdampak_user = kursor.rowcount
+    if premium_price is not None:
+        p_bersih = max(1000, int(premium_price))
+        kursor.execute(
+            "INSERT INTO system_configs (config_key, config_value) VALUES ('premium_price_idr', ?) "
+            "ON CONFLICT(config_key) DO UPDATE SET config_value = ?, updated_at = CURRENT_TIMESTAMP",
+            (str(p_bersih), str(p_bersih)),
+        )
+    koneksi.commit()
+    koneksi.close()
+    return ambil_pengaturan_sistem()
+
+
+def ambil_daftar_transaksi_admin(batas: int = 50, posisi: int = 0, filter_status: str = ""):
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    klausa = []
+    param = []
+    if filter_status:
+        klausa.append("t.payment_status = ?")
+        param.append(filter_status)
+    where_str = f"WHERE {' AND '.join(klausa)}" if klausa else ""
+    kueri = f"""
+        SELECT t.transaction_id, t.order_id, t.user_id, t.amount, t.payment_status,
+               t.snap_token, t.payment_type, t.created_at,
+               u.nama AS nama_pengguna, u.email AS email_pengguna
+        FROM transactions t
+        LEFT JOIN users u ON u.user_id = t.user_id
+        {where_str}
+        ORDER BY t.transaction_id DESC
+        LIMIT ? OFFSET ?
+    """
+    param.extend([max(1, int(batas)), max(0, int(posisi))])
+    kursor.execute(kueri, tuple(param))
+    daftar = [dict(b) for b in kursor.fetchall()]
+    koneksi.close()
+    return daftar
+
+
+def ambil_daftar_klip_admin(batas: int = 50, posisi: int = 0, filter_status: str = ""):
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    klausa = []
+    param = []
+    if filter_status:
+        klausa.append("vc.status_process = ?")
+        param.append(filter_status)
+    where_str = f"WHERE {' AND '.join(klausa)}" if klausa else ""
+    kueri = f"""
+        SELECT vc.clip_id, vc.user_id, vc.youtube_url, vc.video_title, vc.thumbnail_url,
+               vc.file_path, vc.status_process, vc.segment_timestamp, vc.has_watermark,
+               vc.has_subtitle, vc.subtitle_lang, vc.created_at,
+               u.nama AS nama_pengguna, u.email AS email_pengguna,
+               (SELECT execution_time_ms FROM process_logs pl WHERE pl.clip_id = vc.clip_id ORDER BY pl.log_id DESC LIMIT 1) AS execution_time_ms
+        FROM video_clips vc
+        LEFT JOIN users u ON u.user_id = vc.user_id
+        {where_str}
+        ORDER BY vc.clip_id DESC
+        LIMIT ? OFFSET ?
+    """
+    param.extend([max(1, int(batas)), max(0, int(posisi))])
+    kursor.execute(kueri, tuple(param))
+    daftar = [dict(b) for b in kursor.fetchall()]
+    koneksi.close()
+    return daftar
+
+
+def ambil_kuota_global_free():
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    kursor.execute("SELECT config_value FROM system_configs WHERE config_key = 'free_quota_limit'")
+    baris = kursor.fetchone()
+    koneksi.close()
+    return int(baris["config_value"]) if baris and baris["config_value"] else 2
+
+
+def atur_kuota_global_pengguna_free(kuota_baru: int):
+    kuota_bersih = max(0, int(kuota_baru))
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    kursor.execute(
+        "INSERT INTO system_configs (config_key, config_value) VALUES ('free_quota_limit', ?) "
+        "ON CONFLICT(config_key) DO UPDATE SET config_value = ?, updated_at = CURRENT_TIMESTAMP",
+        (str(kuota_bersih), str(kuota_bersih)),
+    )
+    kursor.execute(
+        "UPDATE users SET sisa_kuota = ?, updated_at = CURRENT_TIMESTAMP WHERE account_status = 'Free'",
+        (kuota_bersih,),
+    )
+    jumlah_diupdate = kursor.rowcount
+    koneksi.commit()
+    koneksi.close()
+    return {"kuota_baru": kuota_bersih, "jumlah_pengguna_terdampak": jumlah_diupdate}, None
 
 
 async def app(scope, receive, send):
     if scope["type"] != "http":
         return
 
-    method = scope["method"].upper()
-    path = scope["path"]
-    headers_dict = {k.decode("latin1").lower(): v.decode("latin1") for k, v in scope.get("headers", [])}
+    metode_http = scope["method"].upper()
+    jalur_url = scope["path"]
+    kamus_header = {k.decode("latin1").lower(): v.decode("latin1") for k, v in scope.get("headers", [])}
 
-    if method == "OPTIONS":
+    if metode_http == "OPTIONS":
         await send(
             {
                 "type": "http.response.start",
                 "status": 200,
                 "headers": [
                     (b"access-control-allow-origin", b"*"),
-                    (b"access-control-allow-methods", b"GET, POST, PUT, DELETE, OPTIONS"),
+                    (b"access-control-allow-methods", b"GET, POST, PUT, PATCH, DELETE, OPTIONS"),
                     (b"access-control-allow-headers", b"*"),
                 ],
             }
@@ -696,7 +1129,7 @@ async def app(scope, receive, send):
         await send({"type": "http.response.body", "body": b""})
         return
 
-    if method == "GET" and path == "/docs":
+    if metode_http == "GET" and jalur_url == "/docs":
         await send(
             {
                 "type": "http.response.start",
@@ -704,338 +1137,565 @@ async def app(scope, receive, send):
                 "headers": [(b"content-type", b"text/html; charset=utf-8")],
             }
         )
-        await send({"type": "http.response.body", "body": SWAGGER_HTML.encode("utf-8")})
+        await send({"type": "http.response.body", "body": HALAMAN_SWAGGER.encode("utf-8")})
         return
 
-    if method == "GET" and path == "/openapi.json":
-        await send_json(send, 200, OPENAPI_SPEC)
+    if metode_http == "GET" and jalur_url == "/openapi.json":
+        await kirim_respon_json(send, 200, SPESIFIKASI_OPENAPI)
         return
 
-    if method == "POST" and path == "/api/auth/register":
-        raw = await read_body(receive)
-        body = json.loads(raw.decode("utf-8") or "{}")
-        nama = (body.get("nama") or "").strip()
-        email = (body.get("email") or "").lower().strip()
-        password = body.get("password") or ""
+    if metode_http == "POST" and jalur_url == "/api/auth/register":
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        nama_input = (muatan.get("nama") or "").strip()
+        email_input = (muatan.get("email") or "").lower().strip()
+        sandi_input = muatan.get("password") or ""
 
-        if not EMAIL_REGEX.match(email):
-            await send_json(send, 400, {"detail": "Format email tidak valid."})
+        if not POLA_EMAIL.match(email_input):
+            await kirim_respon_json(send, 400, {"detail": "Format email tidak valid."})
             return
-        if len(password) < 8:
-            await send_json(send, 400, {"detail": "Password minimal 8 karakter."})
-            return
-
-        conn = get_db_conn()
-        cur = conn.cursor()
-        cur.execute("SELECT user_id FROM users WHERE email = ?", (email,))
-        if cur.fetchone():
-            conn.close()
-            await send_json(send, 400, {"detail": "Email sudah digunakan"})
+        if len(sandi_input) < 8:
+            await kirim_respon_json(send, 400, {"detail": "Password minimal 8 karakter."})
             return
 
-        pw_hash = hash_password(password)
-        cur.execute(
-            "INSERT INTO users (nama, email, password_hash, account_status, sisa_kuota) VALUES (?, ?, ?, 'Free', 2)",
-            (nama, email, pw_hash),
+        koneksi = buka_koneksi_db()
+        kursor = koneksi.cursor()
+        kursor.execute("SELECT user_id FROM users WHERE email = ?", (email_input,))
+        if kursor.fetchone():
+            koneksi.close()
+            await kirim_respon_json(send, 400, {"detail": "Email sudah digunakan"})
+            return
+
+        sandi_terenkripsi = enkripsi_sandi(sandi_input)
+        kuota_awal_free = ambil_kuota_global_free()
+        kursor.execute(
+            "INSERT INTO users (nama, email, password_hash, role, account_status, is_active, sisa_kuota) VALUES (?, ?, ?, 'user', 'Free', 1, ?)",
+            (nama_input, email_input, sandi_terenkripsi, kuota_awal_free),
         )
-        conn.commit()
-        user_id = cur.lastrowid
-        cur.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
-        user = dict(cur.fetchone())
-        conn.close()
+        koneksi.commit()
+        id_baru = kursor.lastrowid
+        kursor.execute("SELECT * FROM users WHERE user_id = ?", (id_baru,))
+        data_pengguna = dict(kursor.fetchone())
+        koneksi.close()
 
-        token = create_jwt_token(user["user_id"], user["email"], user["account_status"])
-        await send_json(
+        token_akses = buat_token_sesi(
+            data_pengguna["user_id"],
+            data_pengguna["email"],
+            data_pengguna["account_status"],
+            data_pengguna.get("role", "user"),
+        )
+        await kirim_respon_json(
             send,
             201,
             {
                 "message": "Pendaftaran akun berhasil!",
-                "access_token": token,
+                "access_token": token_akses,
                 "token_type": "bearer",
                 "expires_in_hours": 24,
-                "user": user,
+                "user": data_pengguna,
             },
         )
         return
 
-    if method == "POST" and path == "/api/auth/login":
-        raw = await read_body(receive)
-        body = json.loads(raw.decode("utf-8") or "{}")
-        email = (body.get("email") or "").lower().strip()
-        password = body.get("password") or ""
+    if metode_http == "POST" and jalur_url == "/api/auth/login":
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        email_input = (muatan.get("email") or "").lower().strip()
+        sandi_input = muatan.get("password") or ""
 
-        conn = get_db_conn()
-        cur = conn.cursor()
-        cur.execute("SELECT * FROM users WHERE email = ?", (email,))
-        row = cur.fetchone()
-        conn.close()
+        koneksi = buka_koneksi_db()
+        kursor = koneksi.cursor()
+        kursor.execute("SELECT * FROM users WHERE email = ?", (email_input,))
+        baris_pengguna = kursor.fetchone()
+        koneksi.close()
 
-        if not row or not verify_password(password, row["password_hash"]):
-            await send_json(send, 401, {"detail": "Email atau password salah"})
+        if not baris_pengguna or not cek_kecocokan_sandi(sandi_input, baris_pengguna["password_hash"]):
+            await kirim_respon_json(send, 401, {"detail": "Email atau password salah"})
             return
 
-        user = dict(row)
-        if user["account_status"] == "Banned":
-            await send_json(send, 403, {"detail": "Akun Anda dinonaktifkan"})
+        data_pengguna = dict(baris_pengguna)
+        if int(data_pengguna.get("is_active", 1)) == 0 or data_pengguna["account_status"] == "Banned":
+            await kirim_respon_json(send, 403, {"detail": "Akun Anda telah dinonaktifkan oleh administrator"})
             return
 
-        token = create_jwt_token(user["user_id"], user["email"], user["account_status"])
-        await send_json(
+        token_akses = buat_token_sesi(
+            data_pengguna["user_id"],
+            data_pengguna["email"],
+            data_pengguna["account_status"],
+            data_pengguna.get("role", "user"),
+        )
+        await kirim_respon_json(
             send,
             200,
             {
                 "message": "Login berhasil!",
-                "access_token": token,
+                "access_token": token_akses,
                 "token_type": "bearer",
                 "expires_in_hours": 24,
-                "user": user,
+                "user": data_pengguna,
             },
         )
         return
 
-    if method == "GET" and path == "/api/auth/me":
-        user, err = authenticate_request(headers_dict)
-        if err:
-            await send_json(send, err[0], err[1])
+    if metode_http == "GET" and jalur_url == "/api/auth/me":
+        data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)
+        if galat_auth:
+            await kirim_respon_json(send, galat_auth[0], galat_auth[1])
             return
-        await send_json(send, 200, user)
+        await kirim_respon_json(send, 200, data_pengguna)
         return
 
-    if method == "POST" and path == "/api/videos/validate-url":
-        user, err = authenticate_request(headers_dict)
-        if err:
-            await send_json(send, err[0], err[1])
+    if metode_http == "POST" and jalur_url == "/api/videos/validate-url":
+        data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)
+        if galat_auth:
+            await kirim_respon_json(send, galat_auth[0], galat_auth[1])
             return
-        raw = await read_body(receive)
-        body = json.loads(raw.decode("utf-8") or "{}")
-        yt_url = body.get("youtube_url") or ""
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        tautan_input = muatan.get("youtube_url") or ""
         try:
-            meta = extract_youtube_metadata(yt_url)
-            await send_json(send, 200, meta)
-        except ValueError as e:
-            await send_json(send, 400, {"detail": str(e)})
+            info_video = ambil_info_video_youtube(tautan_input)
+            await kirim_respon_json(send, 200, info_video)
+        except ValueError as galat:
+            await kirim_respon_json(send, 400, {"detail": str(galat)})
         return
 
-    if method == "POST" and path == "/api/videos/create-clip":
-        user, err = authenticate_request(headers_dict)
-        if err:
-            await send_json(send, err[0], err[1])
+    if metode_http == "POST" and jalur_url == "/api/videos/create-clip":
+        data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)
+        if galat_auth:
+            await kirim_respon_json(send, galat_auth[0], galat_auth[1])
             return
-        raw = await read_body(receive)
-        body = json.loads(raw.decode("utf-8") or "{}")
-        yt_url = body.get("youtube_url") or ""
-        add_subtitle = bool(body.get("add_subtitle", False))
-        translate_id = bool(body.get("translate_id", False))
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        tautan_input = muatan.get("youtube_url") or ""
+        opsi_subtitle = bool(muatan.get("add_subtitle", False))
+        opsi_terjemah = bool(muatan.get("translate_id", False))
 
-        is_valid, video_id = validate_youtube_url(yt_url)
-        if not is_valid:
-            await send_json(send, 400, {"detail": "Hanya mendukung URL YouTube"})
+        apakah_valid, kode_video = validasi_tautan_youtube(tautan_input)
+        if not apakah_valid:
+            await kirim_respon_json(send, 400, {"detail": "Hanya mendukung URL YouTube"})
             return
 
-        is_free = user["account_status"] == "Free"
-        if is_free and int(user["sisa_kuota"]) <= 0:
-            await send_json(
+        apakah_free = data_pengguna["account_status"] == "Free"
+        if apakah_free and int(data_pengguna["sisa_kuota"]) <= 0:
+            await kirim_respon_json(
                 send,
                 402,
                 {"detail": "Kuota gratis Anda habis (maks 2 video/bulan). Silakan Upgrade ke Premium!"},
             )
             return
 
-        meta = extract_youtube_metadata(yt_url)
-        conn = get_db_conn()
-        cur = conn.cursor()
+        info_video = ambil_info_video_youtube(tautan_input)
+        koneksi = buka_koneksi_db()
+        kursor = koneksi.cursor()
 
-        if is_free:
-            cur.execute(
+        if apakah_free:
+            kursor.execute(
                 "UPDATE users SET sisa_kuota = MAX(0, sisa_kuota - 1) WHERE user_id = ?",
-                (user["user_id"],),
+                (data_pengguna["user_id"],),
             )
 
-        cur.execute(
+        kursor.execute(
             """
             INSERT INTO video_clips (user_id, youtube_url, video_title, thumbnail_url, status_process, has_watermark, has_subtitle, subtitle_lang)
             VALUES (?, ?, ?, ?, 'Processing', ?, ?, ?)
             """,
             (
-                user["user_id"],
-                meta["youtube_url"],
-                meta["video_title"],
-                meta["thumbnail_url"],
-                1 if is_free else 0,
-                1 if (not is_free and add_subtitle) else 0,
-                "id" if (not is_free and translate_id) else "orig",
+                data_pengguna["user_id"],
+                info_video["youtube_url"],
+                info_video["video_title"],
+                info_video["thumbnail_url"],
+                1 if apakah_free else 0,
+                1 if (not apakah_free and opsi_subtitle) else 0,
+                "id" if (not apakah_free and opsi_terjemah) else "orig",
             ),
         )
-        conn.commit()
-        clip_id = cur.lastrowid
-        cur.execute("SELECT * FROM video_clips WHERE clip_id = ?", (clip_id,))
-        clip_row = cur.fetchone()
-        clip_data = get_clip_dict(conn, clip_row)
-        conn.close()
+        koneksi.commit()
+        id_klip_baru = kursor.lastrowid
+        kursor.execute("SELECT * FROM video_clips WHERE clip_id = ?", (id_klip_baru,))
+        baris_klip = kursor.fetchone()
+        data_klip = susun_data_klip(koneksi, baris_klip)
+        koneksi.close()
 
-        t = threading.Thread(
-            target=background_worker_process_clip,
+        pekerja = threading.Thread(
+            target=proses_klip_latar_belakang,
             args=(
-                clip_id,
-                video_id,
-                meta["youtube_url"],
-                meta["video_title"],
-                meta["duration_seconds"],
-                is_free,
-                add_subtitle,
-                translate_id,
+                id_klip_baru,
+                kode_video,
+                info_video["youtube_url"],
+                info_video["video_title"],
+                info_video["duration_seconds"],
+                apakah_free,
+                opsi_subtitle,
+                opsi_terjemah,
             ),
             daemon=True,
         )
-        t.start()
+        pekerja.start()
 
-        await send_json(send, 202, clip_data)
+        await kirim_respon_json(send, 202, data_klip)
         return
 
-    if method == "GET" and path == "/api/videos/my-clips":
-        user, err = authenticate_request(headers_dict)
-        if err:
-            await send_json(send, err[0], err[1])
+    if metode_http == "GET" and jalur_url == "/api/videos/my-clips":
+        data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)
+        if galat_auth:
+            await kirim_respon_json(send, galat_auth[0], galat_auth[1])
             return
-        conn = get_db_conn()
-        cur = conn.cursor()
-        cur.execute(
+        koneksi = buka_koneksi_db()
+        kursor = koneksi.cursor()
+        kursor.execute(
             "SELECT * FROM video_clips WHERE user_id = ? ORDER BY clip_id DESC",
-            (user["user_id"],),
+            (data_pengguna["user_id"],),
         )
-        rows = cur.fetchall()
-        result = [get_clip_dict(conn, r) for r in rows]
-        conn.close()
-        await send_json(send, 200, result)
+        daftar_baris = kursor.fetchall()
+        daftar_hasil = [susun_data_klip(koneksi, baris) for baris in daftar_baris]
+        koneksi.close()
+        await kirim_respon_json(send, 200, daftar_hasil)
         return
 
-    if method == "GET" and path.startswith("/api/videos/download/"):
-        clip_id_str = path.rsplit("/", 1)[-1]
-        if not clip_id_str.isdigit():
-            await send_json(send, 400, {"detail": "ID Klip tidak valid"})
+    if metode_http == "GET" and jalur_url.startswith("/api/videos/download/"):
+        teks_id_klip = jalur_url.rsplit("/", 1)[-1]
+        if not teks_id_klip.isdigit():
+            await kirim_respon_json(send, 400, {"detail": "ID Klip tidak valid"})
             return
-        conn = get_db_conn()
-        cur = conn.cursor()
-        cur.execute("SELECT * FROM video_clips WHERE clip_id = ?", (int(clip_id_str),))
-        clip = cur.fetchone()
-        conn.close()
+        koneksi = buka_koneksi_db()
+        kursor = koneksi.cursor()
+        kursor.execute("SELECT * FROM video_clips WHERE clip_id = ?", (int(teks_id_klip),))
+        baris_klip = kursor.fetchone()
+        koneksi.close()
 
-        if not clip or not clip["file_path"]:
-            await send_json(send, 404, {"detail": "File sudah tidak tersedia, silakan proses ulang"})
-            return
-
-        full_path = os.path.join(CLIPS_DIR, clip["file_path"])
-        if not os.path.exists(full_path):
-            await send_json(send, 404, {"detail": "File sudah tidak tersedia, silakan proses ulang"})
+        if not baris_klip or not baris_klip["file_path"]:
+            await kirim_respon_json(send, 404, {"detail": "File sudah tidak tersedia, silakan proses ulang"})
             return
 
-        file_size = os.path.getsize(full_path)
-        range_header = headers_dict.get("range")
+        lokasi_lengkap = os.path.join(FOLDER_KLIP, baris_klip["file_path"])
+        if not os.path.exists(lokasi_lengkap):
+            await kirim_respon_json(send, 404, {"detail": "File sudah tidak tersedia, silakan proses ulang"})
+            return
 
-        if range_header and range_header.startswith("bytes="):
-            range_val = range_header.replace("bytes=", "").split(",")[0].strip()
-            start_str, end_str = range_val.split("-")
-            start_byte = int(start_str) if start_str else 0
-            end_byte = int(end_str) if end_str else file_size - 1
-            end_byte = min(end_byte, file_size - 1)
-            chunk_len = (end_byte - start_byte) + 1
+        ukuran_berkas = os.path.getsize(lokasi_lengkap)
+        header_rentang = kamus_header.get("range")
 
-            with open(full_path, "rb") as f:
-                f.seek(start_byte)
-                chunk = f.read(chunk_len)
+        if header_rentang and header_rentang.startswith("bytes="):
+            nilai_rentang = header_rentang.replace("bytes=", "").split(",")[0].strip()
+            awal_str, akhir_str = nilai_rentang.split("-")
+            byte_awal = int(awal_str) if awal_str else 0
+            byte_akhir = int(akhir_str) if akhir_str else ukuran_berkas - 1
+            byte_akhir = min(byte_akhir, ukuran_berkas - 1)
+            panjang_potongan = (byte_akhir - byte_awal) + 1
 
-            headers = [
+            with open(lokasi_lengkap, "rb") as berkas_video:
+                berkas_video.seek(byte_awal)
+                potongan_byte = berkas_video.read(panjang_potongan)
+
+            daftar_header = [
                 (b"content-type", b"video/mp4"),
                 (b"accept-ranges", b"bytes"),
-                (b"content-range", f"bytes {start_byte}-{end_byte}/{file_size}".encode("utf-8")),
-                (b"content-length", str(len(chunk)).encode("utf-8")),
+                (b"content-range", f"bytes {byte_awal}-{byte_akhir}/{ukuran_berkas}".encode("utf-8")),
+                (b"content-length", str(len(potongan_byte)).encode("utf-8")),
                 (b"cache-control", b"no-store, no-cache, must-revalidate"),
                 (b"access-control-allow-origin", b"*"),
             ]
-            await send({"type": "http.response.start", "status": 206, "headers": headers})
-            await send({"type": "http.response.body", "body": chunk})
+            await send({"type": "http.response.start", "status": 206, "headers": daftar_header})
+            await send({"type": "http.response.body", "body": potongan_byte})
             return
 
-        with open(full_path, "rb") as f:
-            file_bytes = f.read()
+        with open(lokasi_lengkap, "rb") as berkas_video:
+            seluruh_byte = berkas_video.read()
 
-        headers = [
+        daftar_header = [
             (b"content-type", b"video/mp4"),
             (b"accept-ranges", b"bytes"),
-            (b"content-length", str(len(file_bytes)).encode("utf-8")),
+            (b"content-length", str(len(seluruh_byte)).encode("utf-8")),
             (b"cache-control", b"no-store, no-cache, must-revalidate"),
             (
                 b"content-disposition",
-                f'attachment; filename="SmartCut_Clip_{clip_id_str}.mp4"'.encode("utf-8"),
+                f'attachment; filename="SmartCut_Clip_{teks_id_klip}.mp4"'.encode("utf-8"),
             ),
             (b"access-control-allow-origin", b"*"),
         ]
-        await send({"type": "http.response.start", "status": 200, "headers": headers})
-        await send({"type": "http.response.body", "body": file_bytes})
+        await send({"type": "http.response.start", "status": 200, "headers": daftar_header})
+        await send({"type": "http.response.body", "body": seluruh_byte})
         return
 
-    if method == "GET" and path.startswith("/api/videos/"):
-        user, err = authenticate_request(headers_dict)
-        if err:
-            await send_json(send, err[0], err[1])
+    if metode_http == "GET" and jalur_url.startswith("/api/videos/"):
+        data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)
+        if galat_auth:
+            await kirim_respon_json(send, galat_auth[0], galat_auth[1])
             return
-        clip_id_str = path.rsplit("/", 1)[-1]
-        if not clip_id_str.isdigit():
-            await send_json(send, 404, {"detail": "Tidak ditemukan"})
+        teks_id_klip = jalur_url.rsplit("/", 1)[-1]
+        if not teks_id_klip.isdigit():
+            await kirim_respon_json(send, 404, {"detail": "Tidak ditemukan"})
             return
-        conn = get_db_conn()
-        cur = conn.cursor()
-        cur.execute(
+        koneksi = buka_koneksi_db()
+        kursor = koneksi.cursor()
+        kursor.execute(
             "SELECT * FROM video_clips WHERE clip_id = ? AND user_id = ?",
-            (int(clip_id_str), user["user_id"]),
+            (int(teks_id_klip), data_pengguna["user_id"]),
         )
-        row = cur.fetchone()
-        if not row:
-            conn.close()
-            await send_json(send, 404, {"detail": "Klip tidak ditemukan"})
+        baris_klip = kursor.fetchone()
+        if not baris_klip:
+            koneksi.close()
+            await kirim_respon_json(send, 404, {"detail": "Klip tidak ditemukan"})
             return
-        data = get_clip_dict(conn, row)
-        conn.close()
-        await send_json(send, 200, data)
+        data_klip = susun_data_klip(koneksi, baris_klip)
+        koneksi.close()
+        await kirim_respon_json(send, 200, data_klip)
         return
 
-    if method == "POST" and path == "/api/transactions/simulate-upgrade":
-        user, err = authenticate_request(headers_dict)
-        if err:
-            await send_json(send, err[0], err[1])
+    if metode_http == "POST" and jalur_url == "/api/transactions/simulate-upgrade":
+        data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)
+        if galat_auth:
+            await kirim_respon_json(send, galat_auth[0], galat_auth[1])
             return
-        order_id = f"SMC-{user['user_id']}-{uuid.uuid4().hex[:6].upper()}"
-        raw_sig = f"{order_id}20039000.00Mid-server-SmartCutDemoKey2026"
-        sig_key = hashlib.sha512(raw_sig.encode("utf-8")).hexdigest()
+        kode_pesanan = f"SMC-{data_pengguna['user_id']}-{uuid.uuid4().hex[:6].upper()}"
+        bahan_signature = f"{kode_pesanan}20039000.00Mid-server-SmartCutDemoKey2026"
+        kunci_signature = hashlib.sha512(bahan_signature.encode("utf-8")).hexdigest()
 
-        conn = get_db_conn()
-        cur = conn.cursor()
-        cur.execute(
+        koneksi = buka_koneksi_db()
+        kursor = koneksi.cursor()
+        kursor.execute(
             """
             INSERT INTO transactions (order_id, user_id, amount, payment_status, snap_token, payment_type)
             VALUES (?, ?, 39000, 'Success', ?, 'QRIS (Midtrans)')
             """,
-            (order_id, user["user_id"], f"snap-{uuid.uuid4().hex[:10]}"),
+            (kode_pesanan, data_pengguna["user_id"], f"snap-{uuid.uuid4().hex[:10]}"),
         )
-        cur.execute(
+        kursor.execute(
             "UPDATE users SET account_status = 'Premium', sisa_kuota = 999 WHERE user_id = ?",
-            (user["user_id"],),
+            (data_pengguna["user_id"],),
         )
-        conn.commit()
-        cur.execute("SELECT * FROM users WHERE user_id = ?", (user["user_id"],))
-        updated_user = dict(cur.fetchone())
-        conn.close()
+        koneksi.commit()
+        kursor.execute("SELECT * FROM users WHERE user_id = ?", (data_pengguna["user_id"],))
+        pengguna_terbaru = dict(kursor.fetchone())
+        koneksi.close()
 
-        await send_json(
+        await kirim_respon_json(
             send,
             200,
             {
                 "message": "Upgrade ke Premium berhasil!",
-                "order_id": order_id,
-                "sha512_signature_verified": sig_key[:32] + "...",
-                "user": updated_user,
+                "order_id": kode_pesanan,
+                "sha512_signature_verified": kunci_signature[:32] + "...",
+                "user": pengguna_terbaru,
             },
         )
         return
 
-    await send_json(send, 404, {"detail": f"Endpoint {path} tidak ditemukan."})
+    if metode_http == "GET" and jalur_url == "/api/admin/stats":
+        _, galat_admin = cek_hak_akses_admin(kamus_header)
+        if galat_admin:
+            await kirim_respon_json(send, galat_admin[0], galat_admin[1])
+            return
+        statistik = ambil_statistik_admin()
+        await kirim_respon_json(send, 200, statistik)
+        return
+
+    if metode_http == "GET" and jalur_url == "/api/admin/users":
+        _, galat_admin = cek_hak_akses_admin(kamus_header)
+        if galat_admin:
+            await kirim_respon_json(send, galat_admin[0], galat_admin[1])
+            return
+        string_kueri = scope.get("query_string", b"").decode("utf-8", errors="ignore")
+        param_kueri = urllib.parse.parse_qs(string_kueri)
+        kata_kunci = (param_kueri.get("q", [""])[0] or "").strip()
+        filter_role = (param_kueri.get("role", [""])[0] or "").strip()
+        filter_status = (param_kueri.get("status", [""])[0] or "").strip()
+        try:
+            batas = int(param_kueri.get("limit", ["50"])[0])
+        except ValueError:
+            batas = 50
+        try:
+            posisi = int(param_kueri.get("offset", ["0"])[0])
+        except ValueError:
+            posisi = 0
+
+        daftar_pengguna = ambil_daftar_pengguna_admin(
+            kata_kunci=kata_kunci,
+            filter_role=filter_role,
+            filter_status=filter_status,
+            batas=batas,
+            posisi=posisi,
+        )
+        await kirim_respon_json(send, 200, daftar_pengguna)
+        return
+
+    if metode_http == "PATCH" and jalur_url.startswith("/api/admin/users/") and jalur_url.endswith("/status"):
+        _, galat_admin = cek_hak_akses_admin(kamus_header)
+        if galat_admin:
+            await kirim_respon_json(send, galat_admin[0], galat_admin[1])
+            return
+        potongan_jalur = jalur_url.strip("/").split("/")
+        if len(potongan_jalur) != 5 or not potongan_jalur[3].isdigit():
+            await kirim_respon_json(send, 400, {"detail": "ID pengguna tidak valid"})
+            return
+        id_target = int(potongan_jalur[3])
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        hasil_perbarui, galat_perbarui = perbarui_status_pengguna(
+            id_target=id_target,
+            status_akun_baru=muatan.get("account_status"),
+            status_aktif_baru=muatan.get("is_active"),
+            peran_baru=muatan.get("role"),
+        )
+        if galat_perbarui:
+            await kirim_respon_json(send, galat_perbarui[0], galat_perbarui[1])
+            return
+        await kirim_respon_json(
+            send,
+            200,
+            {
+                "message": "Status pengguna berhasil diperbarui",
+                "user": hasil_perbarui,
+            },
+        )
+        return
+
+    if metode_http == "PATCH" and jalur_url.startswith("/api/admin/users/") and jalur_url.endswith("/quota"):
+        _, galat_admin = cek_hak_akses_admin(kamus_header)
+        if galat_admin:
+            await kirim_respon_json(send, galat_admin[0], galat_admin[1])
+            return
+        potongan_jalur = jalur_url.strip("/").split("/")
+        if len(potongan_jalur) != 5 or not potongan_jalur[3].isdigit():
+            await kirim_respon_json(send, 400, {"detail": "ID pengguna tidak valid"})
+            return
+        id_target = int(potongan_jalur[3])
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        hasil_perbarui, galat_perbarui = perbarui_kuota_pengguna(
+            id_target=id_target,
+            tambah_kuota=muatan.get("tambah_kuota"),
+            atur_kuota_langsung=muatan.get("atur_kuota_langsung"),
+        )
+        if galat_perbarui:
+            await kirim_respon_json(send, galat_perbarui[0], galat_perbarui[1])
+            return
+        await kirim_respon_json(
+            send,
+            200,
+            {
+                "message": "Kuota pengguna berhasil diperbarui",
+                "user": hasil_perbarui,
+            },
+        )
+        return
+
+    if metode_http == "DELETE" and jalur_url.startswith("/api/admin/users/"):
+        admin_aktif, galat_admin = cek_hak_akses_admin(kamus_header)
+        if galat_admin:
+            await kirim_respon_json(send, galat_admin[0], galat_admin[1])
+            return
+        potongan_jalur = jalur_url.strip("/").split("/")
+        if len(potongan_jalur) != 4 or not potongan_jalur[3].isdigit():
+            await kirim_respon_json(send, 400, {"detail": "ID pengguna tidak valid"})
+            return
+        id_target = int(potongan_jalur[3])
+        hasil_hapus, galat_hapus = hapus_data_pengguna(
+            id_target=id_target,
+            id_admin_eksekutor=admin_aktif["user_id"],
+        )
+        if galat_hapus:
+            await kirim_respon_json(send, galat_hapus[0], galat_hapus[1])
+            return
+        await kirim_respon_json(send, 200, hasil_hapus)
+        return
+
+    if metode_http == "GET" and jalur_url == "/api/admin/transactions":
+        _, galat_admin = cek_hak_akses_admin(kamus_header)
+        if galat_admin:
+            await kirim_respon_json(send, galat_admin[0], galat_admin[1])
+            return
+        string_kueri = scope.get("query_string", b"").decode("utf-8", errors="ignore")
+        param_kueri = urllib.parse.parse_qs(string_kueri)
+        filter_status = (param_kueri.get("status", [""])[0] or "").strip()
+        try:
+            batas = int(param_kueri.get("limit", ["50"])[0])
+        except ValueError:
+            batas = 50
+        try:
+            posisi = int(param_kueri.get("offset", ["0"])[0])
+        except ValueError:
+            posisi = 0
+        daftar = ambil_daftar_transaksi_admin(batas=batas, posisi=posisi, filter_status=filter_status)
+        await kirim_respon_json(send, 200, daftar)
+        return
+
+    if metode_http == "GET" and jalur_url == "/api/admin/clips":
+        _, galat_admin = cek_hak_akses_admin(kamus_header)
+        if galat_admin:
+            await kirim_respon_json(send, galat_admin[0], galat_admin[1])
+            return
+        string_kueri = scope.get("query_string", b"").decode("utf-8", errors="ignore")
+        param_kueri = urllib.parse.parse_qs(string_kueri)
+        filter_status = (param_kueri.get("status", [""])[0] or "").strip()
+        try:
+            batas = int(param_kueri.get("limit", ["50"])[0])
+        except ValueError:
+            batas = 50
+        try:
+            posisi = int(param_kueri.get("offset", ["0"])[0])
+        except ValueError:
+            posisi = 0
+        daftar = ambil_daftar_klip_admin(batas=batas, posisi=posisi, filter_status=filter_status)
+        await kirim_respon_json(send, 200, daftar)
+        return
+
+    if metode_http == "GET" and jalur_url == "/api/admin/config/settings":
+        _, galat_admin = cek_hak_akses_admin(kamus_header)
+        if galat_admin:
+            await kirim_respon_json(send, galat_admin[0], galat_admin[1])
+            return
+        hasil = ambil_pengaturan_sistem()
+        await kirim_respon_json(send, 200, hasil)
+        return
+
+    if metode_http == "POST" and jalur_url == "/api/admin/config/settings":
+        _, galat_admin = cek_hak_akses_admin(kamus_header)
+        if galat_admin:
+            await kirim_respon_json(send, galat_admin[0], galat_admin[1])
+            return
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        hasil = perbarui_pengaturan_sistem(
+            free_quota=muatan.get("free_quota_limit"),
+            premium_price=muatan.get("premium_price_idr"),
+        )
+        await kirim_respon_json(send, 200, {"message": "Pengaturan sistem berhasil diperbarui", "data": hasil})
+        return
+
+    if metode_http == "GET" and jalur_url == "/api/admin/config/free-quota":
+        _, galat_admin = cek_hak_akses_admin(kamus_header)
+        if galat_admin:
+            await kirim_respon_json(send, galat_admin[0], galat_admin[1])
+            return
+        kuota = ambil_kuota_global_free()
+        await kirim_respon_json(send, 200, {"free_quota_limit": kuota})
+        return
+
+    if metode_http == "POST" and jalur_url == "/api/admin/config/free-quota":
+        _, galat_admin = cek_hak_akses_admin(kamus_header)
+        if galat_admin:
+            await kirim_respon_json(send, galat_admin[0], galat_admin[1])
+            return
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        kuota_baru = muatan.get("free_quota_limit")
+        if kuota_baru is None:
+            await kirim_respon_json(send, 400, {"detail": "Nilai free_quota_limit wajib diisi."})
+            return
+        hasil, galat = atur_kuota_global_pengguna_free(kuota_baru)
+        if galat:
+            await kirim_respon_json(send, galat[0], galat[1])
+            return
+        await kirim_respon_json(
+            send,
+            200,
+            {
+                "message": f"Batas kuota berhasil diatur menjadi {hasil['kuota_baru']} klip untuk semua pengguna Free.",
+                "data": hasil,
+            },
+        )
+        return
+
+    await kirim_respon_json(send, 404, {"detail": f"Endpoint {jalur_url} tidak ditemukan."})

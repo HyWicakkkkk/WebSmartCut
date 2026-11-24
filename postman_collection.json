@@ -1,0 +1,316 @@
+{
+  "info": {
+    "name": "Web SmartCut API (v0.5.0-50percent)",
+    "_postman_id": "11241062-smartcut-50percent-collection",
+    "description": "Koleksi pengujian endpoint REST API Web SmartCut v0.5.0-50percent (Termasuk Modul Admin & RBAC).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8000"
+    },
+    {
+      "key": "token_jwt",
+      "value": ""
+    },
+    {
+      "key": "admin_token_jwt",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1. POST Register Pengguna Baru",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"nama\": \"Muhammad Rizky Wicaksono\",\n  \"email\": \"rizky@student.itk.ac.id\",\n  \"password\": \"password123\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/auth/register",
+          "host": ["{{base_url}}"],
+          "path": ["api", "auth", "register"]
+        }
+      }
+    },
+    {
+      "name": "2. POST Login Pengguna",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"rizky@student.itk.ac.id\",\n  \"password\": \"password123\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/auth/login",
+          "host": ["{{base_url}}"],
+          "path": ["api", "auth", "login"]
+        }
+      }
+    },
+    {
+      "name": "3. GET Profil & Sisa Kuota Aktif",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token_jwt}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/auth/me",
+          "host": ["{{base_url}}"],
+          "path": ["api", "auth", "me"]
+        }
+      }
+    },
+    {
+      "name": "4. POST Validasi Tautan YouTube",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token_jwt}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"youtube_url\": \"https://youtu.be/qxABp0pjntU\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/videos/validate-url",
+          "host": ["{{base_url}}"],
+          "path": ["api", "videos", "validate-url"]
+        }
+      }
+    },
+    {
+      "name": "5. POST Buat Klip Video 9:16",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token_jwt}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"youtube_url\": \"https://youtu.be/qxABp0pjntU\",\n  \"add_subtitle\": false,\n  \"translate_id\": false\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/videos/create-clip",
+          "host": ["{{base_url}}"],
+          "path": ["api", "videos", "create-clip"]
+        }
+      }
+    },
+    {
+      "name": "6. GET Daftar Riwayat Klip",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token_jwt}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/videos/my-clips",
+          "host": ["{{base_url}}"],
+          "path": ["api", "videos", "my-clips"]
+        }
+      }
+    },
+    {
+      "name": "7. POST Simulasi Upgrade Premium",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token_jwt}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/transactions/simulate-upgrade",
+          "host": ["{{base_url}}"],
+          "path": ["api", "transactions", "simulate-upgrade"]
+        }
+      }
+    },
+    {
+      "name": "Module Admin (RBAC)",
+      "item": [
+        {
+          "name": "Admin 0. POST Login Akun Administrator",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@smartcut.com\",\n  \"password\": \"admin123\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": ["{{base_url}}"],
+              "path": ["api", "auth", "login"]
+            }
+          }
+        },
+        {
+          "name": "Admin 1. GET Statistik Sistem (UC-09)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_token_jwt}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/admin/stats",
+              "host": ["{{base_url}}"],
+              "path": ["api", "admin", "stats"]
+            }
+          }
+        },
+        {
+          "name": "Admin 2. GET Daftar Pengguna Terpaginasi & Search (UC-10)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_token_jwt}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/admin/users?q=&role=&status=&limit=50&offset=0",
+              "host": ["{{base_url}}"],
+              "path": ["api", "admin", "users"],
+              "query": [
+                {
+                  "key": "q",
+                  "value": ""
+                },
+                {
+                  "key": "role",
+                  "value": ""
+                },
+                {
+                  "key": "status",
+                  "value": ""
+                },
+                {
+                  "key": "limit",
+                  "value": "50"
+                },
+                {
+                  "key": "offset",
+                  "value": "0"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Admin 3. PATCH Ubah Status Akun Free/Premium & Banned (UC-11 & UC-12)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_token_jwt}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"account_status\": \"Premium\",\n  \"is_active\": 1\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/admin/users/1/status",
+              "host": ["{{base_url}}"],
+              "path": ["api", "admin", "users", "1", "status"]
+            }
+          }
+        },
+        {
+          "name": "Admin 4. PATCH Tambah Kuota Pengguna (+5)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_token_jwt}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tambah_kuota\": 5\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/admin/users/1/quota",
+              "host": ["{{base_url}}"],
+              "path": ["api", "admin", "users", "1", "quota"]
+            }
+          }
+        },
+        {
+          "name": "Admin 5. DELETE Hapus Akun Pengguna",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_token_jwt}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/admin/users/99",
+              "host": ["{{base_url}}"],
+              "path": ["api", "admin", "users", "99"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,753 +1,2410 @@
 import React, { useState, useEffect } from 'react';
 import {
-  User as UserIcon,
-  Lock,
-  Mail,
-  Download,
+  Scissors,
+  LayoutDashboard,
+  Film,
+  Users,
+  CheckCircle2,
   AlertCircle,
   Loader2,
+  Download,
+  Trash2,
+  Search,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ChevronDown,
+  LogOut,
+  ExternalLink,
+  Play,
+  Pause,
+  Sparkles,
+  Clock,
+  ArrowUpRight,
+  ArrowDownRight,
+  SlidersHorizontal,
+  X,
+  Shield,
+  Wallet,
+  Captions,
+  Plus,
+  RefreshCw,
+  Copy,
+  Layers,
+  Video
 } from 'lucide-react';
 
-const API_BASE = 'http://127.0.0.1:8000';
+const ALAMAT_SERVER = 'http://127.0.0.1:8000';
+
+function Sparkline({ data = [30, 35, 32, 40, 38, 45, 42, 50, 48, 55], good = true }) {
+  const min = Math.min(...data);
+  const max = Math.max(...data);
+  const points = data.map((v, i) => {
+    const x = (i / (data.length - 1)) * 100;
+    const y = 28 - ((v - min) / (max - min || 1)) * 22;
+    return `${x},${y}`;
+  });
+  const line = points.join(' ');
+  const area = `0,30 ${line} 100,30`;
+
+  return (
+    <svg viewBox="0 0 100 30" preserveAspectRatio="none" className="h-7 w-full" aria-hidden="true">
+      <polygon points={area} className={good ? 'fill-[#004D3E]/10' : 'fill-rose-500/10'} />
+      <polyline
+        points={line}
+        fill="none"
+        strokeWidth="1.5"
+        vectorEffect="non-scaling-stroke"
+        strokeLinejoin="round"
+        className={good ? 'stroke-[#004D3E]' : 'stroke-rose-500'}
+      />
+    </svg>
+  );
+}
 
 export default function App() {
-  const [token, setToken] = useState(localStorage.getItem('smartcut_token') || '');
-  const [user, setUser] = useState(null);
-  const [authMode, setAuthMode] = useState('login');
+  const [tokenSesi, setTokenSesi] = useState(localStorage.getItem('smartcut_token') || '');
+  const [dataPengguna, setDataPengguna] = useState(null);
+  const [modeAkses, setModeAkses] = useState('login');
 
-  const [nama, setNama] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [authLoading, setAuthLoading] = useState(false);
-  const [authMessage, setAuthMessage] = useState({ type: '', text: '' });
+  const [namaLengkap, setNamaLengkap] = useState('');
+  const [alamatEmail, setAlamatEmail] = useState('');
+  const [kataSandi, setKataSandi] = useState('');
+  const [sedangMemuatAkses, setSedangMemuatAkses] = useState(false);
+  const [pesanAkses, setPesanAkses] = useState({ tipe: '', teks: '' });
 
-  const [youtubeUrl, setYoutubeUrl] = useState('');
-  const [validatingUrl, setValidatingUrl] = useState(false);
-  const [videoMeta, setVideoMeta] = useState(null);
-  const [urlError, setUrlError] = useState('');
+  // Navigasi Tab Utama (ala v0)
+  const [tabAktif, setTabAktif] = useState('studio'); // 'overview' | 'studio' | 'clips' | 'users'
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [addSubtitle, setAddSubtitle] = useState(true);
-  const [translateId, setTranslateId] = useState(false);
+  // State Clipper Studio
+  const [tautanYoutube, setTautanYoutube] = useState('');
+  const [sedangCekTautan, setSedangCekTautan] = useState(false);
+  const [infoVideo, setInfoVideo] = useState(null);
+  const [pesanGalatTautan, setPesanGalatTautan] = useState('');
+  const [aspekRasio, setAspekRasio] = useState('9:16'); // '9:16' | '16:9'
+  const [pakaiSubtitle, setPakaiSubtitle] = useState(true);
+  const [terjemahIndonesia, setTerjemahIndonesia] = useState(false);
+  const [gayaSubtitle, setGayaSubtitle] = useState('bold'); // 'clean' | 'bold' | 'karaoke'
+  const [waktuMulai, setWaktuMulai] = useState(0);
+  const [waktuSelesai, setWaktuSelesai] = useState(60);
 
-  const [processingClip, setProcessingClip] = useState(false);
-  const [activeClip, setActiveClip] = useState(null);
-  const [myClips, setMyClips] = useState([]);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
-  const [upgrading, setUpgrading] = useState(false);
-  const [toast, setToast] = useState('');
+  // State Pemrosesan Klip & Riwayat
+  const [sedangMemproses, setSedangMemproses] = useState(false);
+  const [klipAktif, setKlipAktif] = useState(null);
+  const [daftarRiwayat, setDaftarRiwayat] = useState([]);
+  const [sedangMemutar, setSedangMemutar] = useState(false);
 
-  const showNotification = (msg) => {
-    setToast(msg);
-    setTimeout(() => setToast(''), 3500);
+  // State Modal Upgrade & Notifikasi
+  const [tampilModalUpgrade, setTampilModalUpgrade] = useState(false);
+  const [sedangUpgrade, setSedangUpgrade] = useState(false);
+  const [notifikasiSingkat, setNotifikasiSingkat] = useState('');
+
+  // State Admin Panel
+  const [statistikAdmin, setStatistikAdmin] = useState({
+    total_pengguna: 0,
+    total_klip_dibuat: 0,
+    pengguna_premium: 0,
+    pengguna_free: 0,
+    pengguna_aktif: 0,
+    pengguna_banned: 0,
+    total_transaksi_berhasil: 0,
+    estimasi_pendapatan_idr: 0,
+  });
+  const [daftarPenggunaAdmin, setDaftarPenggunaAdmin] = useState([]);
+  const [daftarTransaksiAdmin, setDaftarTransaksiAdmin] = useState([]);
+  const [daftarKlipAdmin, setDaftarKlipAdmin] = useState([]);
+  const [pengaturanSistem, setPengaturanSistem] = useState({ free_quota_limit: 2, premium_price_idr: 39000 });
+  const [hargaPremiumBaru, setHargaPremiumBaru] = useState(39000);
+  const [sedangSimpanHarga, setSedangSimpanHarga] = useState(false);
+  const [kataKunciPengguna, setKataKunciPengguna] = useState('');
+  const [filterRolePengguna, setFilterRolePengguna] = useState('');
+  const [filterStatusAkun, setFilterStatusAkun] = useState('');
+  const [filterStatusTransaksi, setFilterStatusTransaksi] = useState('');
+  const [filterStatusKlipAdmin, setFilterStatusKlipAdmin] = useState('');
+  const [sedangMemuatAdmin, setSedangMemuatAdmin] = useState(false);
+  const [idAksiPengguna, setIdAksiPengguna] = useState(null);
+
+  // State Kebijakan Kuota Terpusat (Revisi Asdos & UC-17)
+  const [kuotaGlobalFree, setKuotaGlobalFree] = useState(2);
+  const [sedangSimpanKuotaGlobal, setSedangSimpanKuotaGlobal] = useState(false);
+  const [tampilModalKonfirmasiKuota, setTampilModalKonfirmasiKuota] = useState(false);
+
+  const tampilkanNotifikasi = (teks) => {
+    setNotifikasiSingkat(teks);
+    setTimeout(() => setNotifikasiSingkat(''), 3500);
   };
 
   useEffect(() => {
-    if (token) {
-      fetchCurrentUser();
-      fetchMyClips();
+    if (tokenSesi) {
+      muatProfilPengguna();
+      muatRiwayatKlip();
     }
-  }, [token]);
+  }, [tokenSesi]);
 
   useEffect(() => {
-    if (!activeClip || activeClip.status_process !== 'Processing') return;
+    if (tokenSesi && dataPengguna?.role === 'admin') {
+      if (tabAktif === 'users' || tabAktif === 'overview') {
+        muatStatistikAdmin();
+        muatDaftarPenggunaAdmin(kataKunciPengguna, filterRolePengguna, filterStatusAkun);
+        muatKuotaGlobalAdmin();
+        muatPengaturanSistem();
+      }
+      if (tabAktif === 'transactions') {
+        muatTransaksiAdmin(filterStatusTransaksi);
+      }
+      if (tabAktif === 'all_clips') {
+        muatKlipAdmin(filterStatusKlipAdmin);
+      }
+    }
+  }, [tokenSesi, dataPengguna?.role, tabAktif, kataKunciPengguna, filterRolePengguna, filterStatusAkun, filterStatusTransaksi, filterStatusKlipAdmin]);
 
-    const timer = setInterval(async () => {
+  // Polling status video processing
+  useEffect(() => {
+    if (!klipAktif || klipAktif.status_process !== 'Processing') return;
+
+    const pewaktu = setInterval(async () => {
       try {
-        const res = await fetch(`${API_BASE}/api/videos/${activeClip.clip_id}`, {
-          headers: { Authorization: `Bearer ${token}` },
+        const respon = await fetch(`${ALAMAT_SERVER}/api/videos/${klipAktif.clip_id}`, {
+          headers: { Authorization: `Bearer ${tokenSesi}` },
         });
-        if (res.ok) {
-          const data = await res.json();
-          setActiveClip(data);
-          if (data.status_process !== 'Processing') {
-            setProcessingClip(false);
-            fetchCurrentUser();
-            fetchMyClips();
-            if (data.status_process === 'Completed') {
-              showNotification('Klip video selesai diproses.');
+        if (respon.ok) {
+          const hasil = await respon.json();
+          setKlipAktif(hasil);
+          if (hasil.status_process !== 'Processing') {
+            setSedangMemproses(false);
+            muatProfilPengguna();
+            muatRiwayatKlip();
+            if (hasil.status_process === 'Completed') {
+              tampilkanNotifikasi('Klip video berhasil diproses & siap diunduh!');
             }
           }
         }
-      } catch (err) {
-        console.error(err);
+      } catch (galat) {
+        console.error(galat);
       }
     }, 1500);
 
-    return () => clearInterval(timer);
-  }, [activeClip, token]);
+    return () => clearInterval(pewaktu);
+  }, [klipAktif, tokenSesi]);
 
-  const fetchCurrentUser = async () => {
+  const muatProfilPengguna = async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/auth/me`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const respon = await fetch(`${ALAMAT_SERVER}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${tokenSesi}` },
       });
-      if (res.ok) {
-        const data = await res.json();
-        setUser(data);
+      if (respon.ok) {
+        const hasil = await respon.json();
+        setDataPengguna(hasil);
       } else {
-        handleLogout();
+        keluarAkun();
       }
-    } catch (e) {
-      console.error(e);
+    } catch (galat) {
+      console.error(galat);
     }
   };
 
-  const fetchMyClips = async () => {
+  const muatRiwayatKlip = async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/videos/my-clips`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const respon = await fetch(`${ALAMAT_SERVER}/api/videos/my-clips`, {
+        headers: { Authorization: `Bearer ${tokenSesi}` },
       });
-      if (res.ok) {
-        const data = await res.json();
-        setMyClips(data);
-        if (!activeClip && data.length > 0) {
-          setActiveClip(data[0]);
+      if (respon.ok) {
+        const hasil = await respon.json();
+        setDaftarRiwayat(hasil);
+        if (!klipAktif && hasil.length > 0) {
+          setKlipAktif(hasil[0]);
         }
       }
+    } catch (galat) {
+      console.error(galat);
+    }
+  };
+
+  const muatTransaksiAdmin = async (status = '') => {
+    try {
+      const param = new URLSearchParams();
+      if (status) param.set('status', status);
+      const res = await fetch(`${ALAMAT_SERVER}/api/admin/transactions?${param.toString()}`, {
+        headers: { Authorization: `Bearer ${tokenSesi}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setDaftarTransaksiAdmin(Array.isArray(data) ? data : []);
+      }
     } catch (e) {
       console.error(e);
     }
   };
 
-  const handleAuthSubmit = async (e) => {
-    e.preventDefault();
-    setAuthLoading(true);
-    setAuthMessage({ type: '', text: '' });
-
-    const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
-    const payload =
-      authMode === 'register' ? { nama, email, password } : { email, password };
-
+  const muatKlipAdmin = async (status = '') => {
     try {
-      const res = await fetch(`${API_BASE}${endpoint}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+      const param = new URLSearchParams();
+      if (status) param.set('status', status);
+      const res = await fetch(`${ALAMAT_SERVER}/api/admin/clips?${param.toString()}`, {
+        headers: { Authorization: `Bearer ${tokenSesi}` },
       });
-      const data = await res.json();
-
-      if (!res.ok) {
-        setAuthMessage({ type: 'error', text: data.detail || 'Terjadi kesalahan.' });
-      } else {
-        localStorage.setItem('smartcut_token', data.access_token);
-        setToken(data.access_token);
-        setUser(data.user);
+      if (res.ok) {
+        const data = await res.json();
+        setDaftarKlipAdmin(Array.isArray(data) ? data : []);
       }
-    } catch (err) {
-      setAuthMessage({
-        type: 'error',
-        text: 'Tidak dapat terhubung ke server backend (port 8000).',
-      });
-    } finally {
-      setAuthLoading(false);
+    } catch (e) {
+      console.error(e);
     }
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('smartcut_token');
-    setToken('');
-    setUser(null);
-    setVideoMeta(null);
-    setActiveClip(null);
-    setMyClips([]);
-  };
-
-  const handleUrlChange = async (val) => {
-    setYoutubeUrl(val);
-    setUrlError('');
-    if (!val.trim()) {
-      setVideoMeta(null);
-      return;
-    }
-
-    setValidatingUrl(true);
+  const muatPengaturanSistem = async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/videos/validate-url`, {
+      const res = await fetch(`${ALAMAT_SERVER}/api/admin/config/settings`, {
+        headers: { Authorization: `Bearer ${tokenSesi}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setPengaturanSistem(data);
+        if (data.premium_price_idr) setHargaPremiumBaru(data.premium_price_idr);
+        if (data.free_quota_limit) setKuotaGlobalFree(data.free_quota_limit);
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const simpanHargaPremium = async () => {
+    const hargaAngka = Math.max(1000, parseInt(hargaPremiumBaru) || 39000);
+    setSedangSimpanHarga(true);
+    try {
+      const res = await fetch(`${ALAMAT_SERVER}/api/admin/config/settings`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${tokenSesi}`,
         },
-        body: JSON.stringify({ youtube_url: val }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setVideoMeta(null);
-        setUrlError(data.detail || 'URL tidak valid.');
-      } else {
-        setVideoMeta(data);
-        setUrlError('');
-      }
-    } catch (err) {
-      setUrlError('Gagal memeriksa URL.');
-    } finally {
-      setValidatingUrl(false);
-    }
-  };
-
-  const handleCreateClip = async () => {
-    if (!youtubeUrl.trim()) {
-      setUrlError('Masukkan URL YouTube terlebih dahulu.');
-      return;
-    }
-
-    if (user?.account_status === 'Free' && user?.sisa_kuota <= 0) {
-      setShowUpgradeModal(true);
-      return;
-    }
-
-    setProcessingClip(true);
-    setUrlError('');
-    try {
-      const res = await fetch(`${API_BASE}/api/videos/create-clip`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          youtube_url: youtubeUrl,
-          add_subtitle: addSubtitle,
-          translate_id: translateId,
-        }),
-      });
-      const data = await res.json();
-      if (res.status === 402) {
-        setProcessingClip(false);
-        setShowUpgradeModal(true);
-        return;
-      }
-      if (!res.ok) {
-        setProcessingClip(false);
-        setUrlError(data.detail || 'Gagal memproses video.');
-        return;
-      }
-
-      setActiveClip(data);
-      fetchCurrentUser();
-      fetchMyClips();
-    } catch (err) {
-      setProcessingClip(false);
-      setUrlError('Gagal menghubungi server.');
-    }
-  };
-
-  const handleSimulateUpgrade = async () => {
-    setUpgrading(true);
-    try {
-      const res = await fetch(`${API_BASE}/api/transactions/simulate-upgrade`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ premium_price_idr: hargaAngka }),
       });
       const data = await res.json();
       if (res.ok) {
-        setShowUpgradeModal(false);
-        fetchCurrentUser();
-        showNotification(`Akun berhasil di-upgrade ke Premium (${data.order_id})`);
+        tampilkanNotifikasi(`Harga Premium berhasil diubah menjadi Rp ${hargaAngka.toLocaleString('id-ID')}`);
+        muatPengaturanSistem();
+      } else {
+        tampilkanNotifikasi(data.detail || 'Gagal menyimpan harga');
       }
-    } catch (err) {
-      console.error(err);
+    } catch (e) {
+      tampilkanNotifikasi('Terjadi kesalahan jaringan');
     } finally {
-      setUpgrading(false);
+      setSedangSimpanHarga(false);
     }
   };
 
-  const formatCleanTranscript = (rawText) => {
-    if (!rawText) return 'Transkrip segmen belum tersedia.';
-    const lines = rawText
-      .split('\n')
-      .filter(
-        (line) =>
-          !line.trim().startsWith('[') &&
-          !line.trim().startsWith('Selected Highlight:') &&
-          !line.trim().startsWith('Segmen Terpilih:')
-      );
-    const cleaned = lines.join(' ').replace(/^"|"$/g, '').trim();
-    return cleaned || rawText;
+  const muatStatistikAdmin = async () => {
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/admin/stats`, {
+        headers: { Authorization: `Bearer ${tokenSesi}` },
+      });
+      if (respon.ok) {
+        const hasil = await respon.json();
+        setStatistikAdmin(hasil);
+      }
+    } catch (galat) {
+      console.error(galat);
+    }
   };
 
-  if (!token || !user) {
+  const muatKuotaGlobalAdmin = async () => {
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/admin/config/free-quota`, {
+        headers: { Authorization: `Bearer ${tokenSesi}` },
+      });
+      if (respon.ok) {
+        const hasil = await respon.json();
+        if (hasil.free_quota_limit !== undefined) {
+          setKuotaGlobalFree(hasil.free_quota_limit);
+        }
+      }
+    } catch (galat) {
+      console.error(galat);
+    }
+  };
+
+  const eksekusiTerapkanKuotaGlobal = async () => {
+    const kuotaAngka = Math.max(0, parseInt(kuotaGlobalFree) || 0);
+    setSedangSimpanKuotaGlobal(true);
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/admin/config/free-quota`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenSesi}`,
+        },
+        body: JSON.stringify({ free_quota_limit: kuotaAngka }),
+      });
+      const hasil = await respon.json();
+      if (respon.ok) {
+        tampilkanNotifikasi(hasil.message || `Batas kuota berhasil diatur menjadi ${kuotaAngka} klip.`);
+        setTampilModalKonfirmasiKuota(false);
+        muatDaftarPenggunaAdmin(kataKunciPengguna, filterRolePengguna, filterStatusAkun);
+        muatStatistikAdmin();
+        muatProfilPengguna();
+      } else {
+        tampilkanNotifikasi(hasil.detail || 'Gagal mengubah kuota global.');
+      }
+    } catch (galat) {
+      console.error(galat);
+      tampilkanNotifikasi('Terjadi kesalahan jaringan.');
+    } finally {
+      setSedangSimpanKuotaGlobal(false);
+    }
+  };
+
+  const muatDaftarPenggunaAdmin = async (kataKunci = '', roleFilter = '', statusFilter = '') => {
+    setSedangMemuatAdmin(true);
+    try {
+      const parameter = new URLSearchParams();
+      if (kataKunci.trim()) parameter.set('q', kataKunci.trim());
+      if (roleFilter) parameter.set('role', roleFilter);
+      if (statusFilter) parameter.set('status', statusFilter);
+      parameter.set('limit', '100');
+
+      const respon = await fetch(`${ALAMAT_SERVER}/api/admin/users?${parameter.toString()}`, {
+        headers: { Authorization: `Bearer ${tokenSesi}` },
+      });
+      if (respon.ok) {
+        const hasil = await respon.json();
+        setDaftarPenggunaAdmin(Array.isArray(hasil) ? hasil : []);
+      }
+    } catch (galat) {
+      console.error(galat);
+    } finally {
+      setSedangMemuatAdmin(false);
+    }
+  };
+
+  const ubahStatusLanggananPengguna = async (itemPengguna) => {
+    const statusBaru = itemPengguna.account_status === 'Premium' ? 'Free' : 'Premium';
+    setIdAksiPengguna(itemPengguna.user_id);
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/admin/users/${itemPengguna.user_id}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenSesi}`,
+        },
+        body: JSON.stringify({ account_status: statusBaru }),
+      });
+      const hasil = await respon.json();
+      if (respon.ok) {
+        tampilkanNotifikasi(`Status akun ${itemPengguna.nama} diubah ke ${statusBaru}.`);
+        muatStatistikAdmin();
+        muatDaftarPenggunaAdmin(kataKunciPengguna, filterRolePengguna, filterStatusAkun);
+        if (itemPengguna.user_id === dataPengguna?.user_id) {
+          muatProfilPengguna();
+        }
+      } else {
+        tampilkanNotifikasi(hasil.detail || 'Gagal mengubah status akun.');
+      }
+    } catch (galat) {
+      tampilkanNotifikasi('Gagal menghubungi server.');
+    } finally {
+      setIdAksiPengguna(null);
+    }
+  };
+
+  const ubahStatusAktifPengguna = async (itemPengguna) => {
+    const aktifBaru = Number(itemPengguna.is_active) === 1 ? 0 : 1;
+    setIdAksiPengguna(itemPengguna.user_id);
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/admin/users/${itemPengguna.user_id}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenSesi}`,
+        },
+        body: JSON.stringify({ is_active: aktifBaru }),
+      });
+      const hasil = await respon.json();
+      if (respon.ok) {
+        tampilkanNotifikasi(
+          aktifBaru === 1
+            ? `Akun ${itemPengguna.nama} diaktifkan kembali.`
+            : `Akun ${itemPengguna.nama} dinonaktifkan (Banned).`
+        );
+        muatStatistikAdmin();
+        muatDaftarPenggunaAdmin(kataKunciPengguna, filterRolePengguna, filterStatusAkun);
+      } else {
+        tampilkanNotifikasi(hasil.detail || 'Gagal memperbarui status akses akun.');
+      }
+    } catch (galat) {
+      tampilkanNotifikasi('Gagal menghubungi server.');
+    } finally {
+      setIdAksiPengguna(null);
+    }
+  };
+
+  const hapusAkunPengguna = async (itemPengguna) => {
+    if (!window.confirm(`Hapus permanen akun "${itemPengguna.nama}" (${itemPengguna.email})?`)) {
+      return;
+    }
+    setIdAksiPengguna(itemPengguna.user_id);
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/admin/users/${itemPengguna.user_id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${tokenSesi}` },
+      });
+      const hasil = await respon.json();
+      if (respon.ok) {
+        tampilkanNotifikasi(hasil.message || 'Akun pengguna berhasil dihapus.');
+        muatStatistikAdmin();
+        muatDaftarPenggunaAdmin(kataKunciPengguna, filterRolePengguna, filterStatusAkun);
+      } else {
+        tampilkanNotifikasi(hasil.detail || 'Gagal menghapus pengguna.');
+      }
+    } catch (galat) {
+      tampilkanNotifikasi('Gagal menghubungi server.');
+    } finally {
+      setIdAksiPengguna(null);
+    }
+  };
+
+  const kirimFormAkses = async (e) => {
+    e.preventDefault();
+    setSedangMemuatAkses(true);
+    setPesanAkses({ tipe: '', teks: '' });
+
+    const jalurEndpoint = modeAkses === 'register' ? '/api/auth/register' : '/api/auth/login';
+    const muatanKirim =
+      modeAkses === 'register'
+        ? { nama: namaLengkap, email: alamatEmail, password: kataSandi }
+        : { email: alamatEmail, password: kataSandi };
+
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}${jalurEndpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(muatanKirim),
+      });
+      const hasil = await respon.json();
+
+      if (!respon.ok) {
+        setPesanAkses({ tipe: 'error', teks: hasil.detail || 'Terjadi kesalahan.' });
+      } else {
+        localStorage.setItem('smartcut_token', hasil.access_token);
+        setTokenSesi(hasil.access_token);
+        setDataPengguna(hasil.user);
+      }
+    } catch (galat) {
+      setPesanAkses({
+        tipe: 'error',
+        teks: 'Tidak dapat terhubung ke server backend (port 8000).',
+      });
+    } finally {
+      setSedangMemuatAkses(false);
+    }
+  };
+
+  const keluarAkun = () => {
+    localStorage.removeItem('smartcut_token');
+    setTokenSesi('');
+    setDataPengguna(null);
+    setInfoVideo(null);
+    setKlipAktif(null);
+    setDaftarRiwayat([]);
+    setTabAktif('studio');
+  };
+
+  const periksaTautanYoutube = async (nilaiInput) => {
+    setTautanYoutube(nilaiInput);
+    setPesanGalatTautan('');
+    if (!nilaiInput.trim()) {
+      setInfoVideo(null);
+      return;
+    }
+
+    setSedangCekTautan(true);
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/videos/validate-url`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenSesi}`,
+        },
+        body: JSON.stringify({ youtube_url: nilaiInput }),
+      });
+      const hasil = await respon.json();
+      if (!respon.ok) {
+        setInfoVideo(null);
+        setPesanGalatTautan(hasil.detail || 'URL YouTube tidak valid.');
+      } else {
+        setInfoVideo(hasil);
+        setPesanGalatTautan('');
+      }
+    } catch (galat) {
+      setPesanGalatTautan('Gagal memeriksa URL YouTube.');
+    } finally {
+      setSedangCekTautan(false);
+    }
+  };
+
+  const mulaiPotongKlip = async () => {
+    if (!tautanYoutube.trim()) {
+      setPesanGalatTautan('Masukkan tautan URL YouTube terlebih dahulu.');
+      return;
+    }
+
+    if (dataPengguna?.account_status === 'Free' && dataPengguna?.sisa_kuota <= 0) {
+      setTampilModalUpgrade(true);
+      return;
+    }
+
+    setSedangMemproses(true);
+    setPesanGalatTautan('');
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/videos/create-clip`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenSesi}`,
+        },
+        body: JSON.stringify({
+          youtube_url: tautanYoutube,
+          add_subtitle: pakaiSubtitle,
+          translate_id: terjemahIndonesia,
+          aspect_ratio: aspekRasio,
+          subtitle_style: gayaSubtitle,
+        }),
+      });
+      const hasil = await respon.json();
+      if (respon.status === 402) {
+        setSedangMemproses(false);
+        setTampilModalUpgrade(true);
+        return;
+      }
+      if (!respon.ok) {
+        setSedangMemproses(false);
+        setPesanGalatTautan(hasil.detail || 'Gagal memproses video.');
+        return;
+      }
+
+      setKlipAktif(hasil);
+      muatProfilPengguna();
+      muatRiwayatKlip();
+      tampilkanNotifikasi('Pemrosesan klip video telah dimulai...');
+    } catch (galat) {
+      setSedangMemproses(false);
+      setPesanGalatTautan('Gagal menghubungi server backend.');
+    }
+  };
+
+  const prosesUpgradePremium = async () => {
+    setSedangUpgrade(true);
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/transactions/simulate-upgrade`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenSesi}` },
+      });
+      const hasil = await respon.json();
+      if (respon.ok) {
+        setTampilModalUpgrade(false);
+        muatProfilPengguna();
+        tampilkanNotifikasi(`Akun berhasil di-upgrade ke Premium (${hasil.order_id})`);
+      }
+    } catch (galat) {
+      console.error(galat);
+    } finally {
+      setSedangUpgrade(false);
+    }
+  };
+
+  const formatDetik = (detik) => {
+    const menit = Math.floor(detik / 60);
+    const sisa = Math.floor(detik % 60);
+    return `${String(menit).padStart(2, '0')}:${String(sisa).padStart(2, '0')}`;
+  };
+
+  const initials = (nama = 'User') =>
+    nama
+      .split(' ')
+      .map((p) => p[0])
+      .join('')
+      .toUpperCase()
+      .slice(0, 2);
+
+  // =========================================================================
+  // TAMPILAN LOGIN & REGISTER (CLEAN & MODERN VERCEL / LINEAR STYLE)
+  // =========================================================================
+  if (!tokenSesi || !dataPengguna) {
     return (
-      <div className="min-h-screen w-full flex flex-col justify-center items-center px-4 bg-[#00382d]">
-        <div className="w-full max-w-[380px] bg-white rounded-2xl px-8 py-10 shadow-xl">
-          <div className="text-center mb-7">
-            <h1 className="text-3xl font-bold text-[#004D3E]">
-              {authMode === 'login' ? 'Login' : 'Register'}
+      <div className="min-h-screen bg-[#fafafa] flex flex-col justify-center items-center p-4">
+        <div className="w-full max-w-sm">
+          {/* Header Logo */}
+          <div className="text-center mb-6">
+            <div className="inline-flex items-center justify-center size-10 rounded-xl bg-[#004D3E] text-white shadow-sm mb-3">
+              <Scissors className="size-5" />
+            </div>
+            <h1 className="font-heading text-xl font-bold tracking-tight text-zinc-900">
+              SmartCut Studio
             </h1>
-            <p className="text-xs text-gray-500 mt-1.5">
-              {authMode === 'login'
-                ? 'Sign in to your account'
-                : 'Create your Web SmartCut account'}
+            <p className="text-xs text-zinc-500 mt-1">
+              AI YouTube Video Clipper & Automated Shorts Studio
             </p>
           </div>
 
-          {authMessage.text && (
-            <div
-              className={`mb-4 p-3 rounded-lg text-xs flex items-center gap-2 border ${
-                authMessage.type === 'error'
-                  ? 'bg-red-50 border-red-200 text-red-600'
-                  : 'bg-teal-50 border-teal-200 text-teal-800'
-              }`}
-            >
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{authMessage.text}</span>
+          {/* Card Form */}
+          <div className="bg-white rounded-xl border border-zinc-200/80 p-6 shadow-sm">
+            <div className="flex border-b border-zinc-100 mb-5">
+              <button
+                type="button"
+                onClick={() => {
+                  setModeAkses('login');
+                  setPesanAkses({ tipe: '', teks: '' });
+                }}
+                className={`flex-1 pb-2.5 text-xs font-semibold text-center transition-colors border-b-2 ${
+                  modeAkses === 'login'
+                    ? 'border-[#004D3E] text-[#004D3E]'
+                    : 'border-transparent text-zinc-400 hover:text-zinc-700'
+                }`}
+              >
+                Masuk
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModeAkses('register');
+                  setPesanAkses({ tipe: '', teks: '' });
+                }}
+                className={`flex-1 pb-2.5 text-xs font-semibold text-center transition-colors border-b-2 ${
+                  modeAkses === 'register'
+                    ? 'border-[#004D3E] text-[#004D3E]'
+                    : 'border-transparent text-zinc-400 hover:text-zinc-700'
+                }`}
+              >
+                Daftar Akun
+              </button>
             </div>
-          )}
 
-          <form onSubmit={handleAuthSubmit} className="space-y-3">
-            {authMode === 'register' && (
-              <div className="flex items-center bg-[#eef4f2] rounded-lg px-3.5 py-2.5">
-                <UserIcon className="w-4 h-4 text-[#004D3E] mr-3 shrink-0" />
-                <input
-                  type="text"
-                  required
-                  placeholder="Nama Lengkap"
-                  value={nama}
-                  onChange={(e) => setNama(e.target.value)}
-                  className="w-full bg-transparent text-xs text-gray-800 placeholder-gray-500 outline-none"
-                />
+            {pesanAkses.teks && (
+              <div
+                className={`p-3 rounded-lg text-xs mb-4 flex items-center gap-2 ${
+                  pesanAkses.tipe === 'error'
+                    ? 'bg-rose-50 border border-rose-200 text-rose-700'
+                    : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                }`}
+              >
+                <AlertCircle className="size-4 shrink-0" />
+                <span>{pesanAkses.teks}</span>
               </div>
             )}
 
-            <div className="flex items-center bg-[#eef4f2] rounded-lg px-3.5 py-2.5">
-              {authMode === 'login' ? (
-                <UserIcon className="w-4 h-4 text-[#004D3E] mr-3 shrink-0" />
-              ) : (
-                <Mail className="w-4 h-4 text-[#004D3E] mr-3 shrink-0" />
+            <form onSubmit={kirimFormAkses} className="space-y-3.5">
+              {modeAkses === 'register' && (
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 mb-1">
+                    Nama Lengkap
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={namaLengkap}
+                    onChange={(e) => setNamaLengkap(e.target.value)}
+                    placeholder="Contoh: Muhammad Rizky"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 bg-zinc-50/50 focus:bg-white focus:border-[#004D3E] focus:outline-none transition"
+                  />
+                </div>
               )}
-              <input
-                type="email"
-                required
-                placeholder="Email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="w-full bg-transparent text-xs text-gray-800 placeholder-gray-500 outline-none"
-              />
-            </div>
 
-            <div className="flex items-center bg-[#eef4f2] rounded-lg px-3.5 py-2.5">
-              <Lock className="w-4 h-4 text-[#004D3E] mr-3 shrink-0" />
-              <input
-                type="password"
-                required
-                placeholder="Password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full bg-transparent text-xs text-gray-800 placeholder-gray-500 outline-none"
-              />
-            </div>
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-700 mb-1">
+                  Alamat Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={alamatEmail}
+                  onChange={(e) => setAlamatEmail(e.target.value)}
+                  placeholder="admin@smartcut.com"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 bg-zinc-50/50 focus:bg-white focus:border-[#004D3E] focus:outline-none transition"
+                />
+              </div>
 
-            <div className="flex justify-end pt-0.5 pb-1">
-              <span className="text-[11px] text-[#004D3E] hover:underline cursor-pointer">
-                Forgot password?
-              </span>
-            </div>
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-700 mb-1">
+                  Kata Sandi
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={kataSandi}
+                  onChange={(e) => setKataSandi(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 bg-zinc-50/50 focus:bg-white focus:border-[#004D3E] focus:outline-none transition"
+                />
+              </div>
 
-            <button
-              type="submit"
-              disabled={authLoading}
-              className="w-full bg-[#004D3E] hover:bg-[#00382d] text-white font-semibold text-sm py-2.5 rounded-lg transition cursor-pointer"
-            >
-              {authLoading
-                ? 'Loading...'
-                : authMode === 'login'
-                ? 'Login'
-                : 'Register'}
-            </button>
-          </form>
+              <button
+                type="submit"
+                disabled={sedangMemuatAkses}
+                className="w-full mt-2 py-2.5 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold shadow-xs transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {sedangMemuatAkses ? (
+                  <>
+                    <Loader2 className="size-3.5 animate-spin" />
+                    <span>Memproses...</span>
+                  </>
+                ) : (
+                  <span>{modeAkses === 'login' ? 'Masuk ke Studio' : 'Daftar Sekarang'}</span>
+                )}
+              </button>
+            </form>
+          </div>
 
-          <div className="mt-5 text-center text-xs text-gray-600">
-            {authMode === 'login' ? (
-              <>
-                Don&apos;t have an account?{' '}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('register');
-                    setAuthMessage({ type: '', text: '' });
-                  }}
-                  className="text-[#004D3E] font-semibold underline cursor-pointer"
-                >
-                  Register here
-                </button>
-              </>
-            ) : (
-              <>
-                Already have an account?{' '}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('login');
-                    setAuthMessage({ type: '', text: '' });
-                  }}
-                  className="text-[#004D3E] font-semibold underline cursor-pointer"
-                >
-                  Login here
-                </button>
-              </>
-            )}
+          {/* Quick Demo Credentials */}
+          <div className="mt-4 p-3 rounded-lg border border-dashed border-zinc-200 text-center text-[11px] text-zinc-500">
+            <span className="font-medium text-zinc-700">Akun Admin Demo:</span> admin@smartcut.com | sandi: admin123
           </div>
         </div>
       </div>
     );
   }
 
-  const isFree = user.account_status === 'Free';
+  const apakahAdmin = dataPengguna.role === 'admin';
+  const apakahFree = dataPengguna.account_status === 'Free';
 
+  // =========================================================================
+  // TAMPILAN UTAMA APLIKASI (APP SHELL ALA V0)
+  // =========================================================================
   return (
-    <div className="min-h-screen w-full bg-[#004D3E] p-5 md:p-7 flex flex-col gap-5">
-      {toast && (
-        <div className="fixed bottom-5 right-5 z-50 bg-gray-900 text-white px-4 py-2.5 rounded-lg shadow-lg text-xs font-medium">
-          {toast}
+    <div className="flex h-screen overflow-hidden bg-[#fafafa] text-zinc-900">
+      {/* Toast Notification Banner */}
+      {notifikasiSingkat && (
+        <div className="fixed top-4 right-4 z-50 bg-zinc-900 text-white px-4 py-2.5 rounded-lg shadow-lg border border-zinc-800 flex items-center gap-2.5 text-xs animate-in fade-in slide-in-from-top-2">
+          <CheckCircle2 className="size-4 text-emerald-400 shrink-0" />
+          <span>{notifikasiSingkat}</span>
         </div>
       )}
 
-      <div className="flex-1 flex flex-col md:flex-row gap-6 items-stretch">
-        <aside
-          className={`bg-white rounded-[20px] p-6 sm:p-7 flex flex-col justify-between shrink-0 transition-all shadow-md ${
-            sidebarOpen ? 'w-full md:w-[280px]' : 'w-full md:w-[84px]'
-          }`}
-        >
+      {/* MOBILE OVERLAY */}
+      {mobileMenuOpen && (
+        <div
+          onClick={() => setMobileMenuOpen(false)}
+          className="fixed inset-0 z-30 bg-zinc-950/40 md:hidden"
+        />
+      )}
+
+      {/* SIDEBAR NAVIGATION (ALA V0) */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 flex flex-col border-r border-zinc-200/80 bg-white transition-[width,transform] duration-200 ease-out md:static md:translate-x-0 ${
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
+        } ${sidebarCollapsed ? 'md:w-16' : 'md:w-60'} w-60`}
+      >
+        {/* Brand Header */}
+        <div className="flex h-14 items-center gap-2.5 border-b border-zinc-200/80 px-3.5">
+          <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-[#004D3E] text-white shadow-xs">
+            <Scissors className="size-3.5" />
+          </div>
+          {!sidebarCollapsed && (
+            <div className="min-w-0 flex-1">
+              <p className="font-heading text-sm font-bold tracking-tight text-zinc-900">
+                SmartCut
+              </p>
+              <p className="truncate text-[10px] text-zinc-400 font-medium">
+                AI Video Studio · {apakahAdmin ? 'Admin' : apakahFree ? 'Free Tier' : 'Premium'}
+              </p>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            className="md:hidden p-1 text-zinc-400 hover:text-zinc-700"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+
+        {/* Navigation Sections */}
+        <nav className="flex-1 overflow-y-auto px-2 py-3.5 space-y-4">
+          {/* Section: WORKSPACE */}
           <div>
-            <div className="flex items-center gap-3 min-h-[40px] mb-5">
+            {!sidebarCollapsed && (
+              <p className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                Workspace
+              </p>
+            )}
+            <ul className="space-y-0.5">
+              <li>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTabAktif('studio');
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                    tabAktif === 'studio'
+                      ? 'bg-zinc-100 text-zinc-900 font-semibold'
+                      : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
+                  }`}
+                  title="Clipper Studio"
+                >
+                  <Scissors className={`size-4 shrink-0 ${tabAktif === 'studio' ? 'text-[#004D3E]' : 'text-zinc-500'}`} />
+                  {!sidebarCollapsed && <span>Clipper Studio</span>}
+                </button>
+              </li>
+
+              <li>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTabAktif('clips');
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                    tabAktif === 'clips'
+                      ? 'bg-zinc-100 text-zinc-900 font-semibold'
+                      : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
+                  }`}
+                  title="Clip Library"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Film className={`size-4 shrink-0 ${tabAktif === 'clips' ? 'text-[#004D3E]' : 'text-zinc-500'}`} />
+                    {!sidebarCollapsed && <span className="truncate">Clip Library</span>}
+                  </div>
+                  {!sidebarCollapsed && daftarRiwayat.length > 0 && (
+                    <span className="rounded border border-zinc-200 bg-zinc-50 px-1.5 font-mono text-[10px] tabular-nums text-zinc-500">
+                      {daftarRiwayat.length}
+                    </span>
+                  )}
+                </button>
+              </li>
+
+              <li>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTabAktif('overview');
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                    tabAktif === 'overview'
+                      ? 'bg-zinc-100 text-zinc-900 font-semibold'
+                      : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
+                  }`}
+                  title="Overview Analytics"
+                >
+                  <LayoutDashboard className={`size-4 shrink-0 ${tabAktif === 'overview' ? 'text-[#004D3E]' : 'text-zinc-500'}`} />
+                  {!sidebarCollapsed && <span>Overview</span>}
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          {/* Section: ADMIN (Jika akun admin) */}
+          {apakahAdmin && (
+            <div>
+              {!sidebarCollapsed && (
+                <p className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Admin Panel
+                </p>
+              )}
+              <ul className="space-y-0.5">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTabAktif('users');
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                      tabAktif === 'users'
+                        ? 'bg-zinc-100 text-zinc-900 font-semibold'
+                        : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
+                    }`}
+                    title="User Management"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Users className={`size-4 shrink-0 ${tabAktif === 'users' ? 'text-[#004D3E]' : 'text-zinc-500'}`} />
+                      {!sidebarCollapsed && <span className="truncate">User Management</span>}
+                    </div>
+                    {!sidebarCollapsed && daftarPenggunaAdmin.length > 0 && (
+                      <span className="rounded border border-zinc-200 bg-zinc-50 px-1.5 font-mono text-[10px] tabular-nums text-zinc-500">
+                        {daftarPenggunaAdmin.length}
+                      </span>
+                    )}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTabAktif('transactions');
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                      tabAktif === 'transactions'
+                        ? 'bg-zinc-100 text-zinc-900 font-semibold'
+                        : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
+                    }`}
+                    title="Transaksi Pembayaran (UC-13)"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Wallet className={`size-4 shrink-0 ${tabAktif === 'transactions' ? 'text-[#004D3E]' : 'text-zinc-500'}`} />
+                      {!sidebarCollapsed && <span className="truncate">Transaksi Midtrans</span>}
+                    </div>
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTabAktif('all_clips');
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                      tabAktif === 'all_clips'
+                        ? 'bg-zinc-100 text-zinc-900 font-semibold'
+                        : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900'
+                    }`}
+                    title="Audit Klip Pengguna (UC-14)"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Layers className={`size-4 shrink-0 ${tabAktif === 'all_clips' ? 'text-[#004D3E]' : 'text-zinc-500'}`} />
+                      {!sidebarCollapsed && <span className="truncate">Audit Klip User</span>}
+                    </div>
+                  </button>
+                </li>
+              </ul>
+            </div>
+          )}
+        </nav>
+
+        {/* Quota Progress Card (Khusus Free Tier) */}
+        {!sidebarCollapsed && apakahFree && !apakahAdmin && (
+          <div className="border-t border-zinc-200/80 p-3">
+            <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-zinc-700">Sisa Kuota Klip</span>
+                <span className="font-mono text-zinc-500 font-semibold">
+                  {dataPengguna.sisa_kuota} klip
+                </span>
+              </div>
+              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200">
+                <div
+                  className="h-full rounded-full bg-[#004D3E]"
+                  style={{
+                    width: `${Math.min(100, (Number(dataPengguna.sisa_kuota) / Math.max(1, kuotaGlobalFree)) * 100)}%`,
+                  }}
+                />
+              </div>
               <button
                 type="button"
-                onClick={() => setSidebarOpen(!sidebarOpen)}
-                className="p-2.5 rounded-lg border border-gray-200 hover:bg-gray-100 transition cursor-pointer"
+                onClick={() => setTampilModalUpgrade(true)}
+                className="mt-2.5 w-full py-1 text-center rounded text-[11px] font-semibold text-[#004D3E] hover:bg-emerald-50 transition"
               >
-                <div className="space-y-1">
-                  <span className="block w-4 h-0.5 bg-black"></span>
-                  <span className="block w-4 h-0.5 bg-black"></span>
-                  <span className="block w-4 h-0.5 bg-black"></span>
-                </div>
+                Upgrade ke Premium →
               </button>
-              {sidebarOpen && (
-                <span className="text-xl font-extrabold text-black tracking-tight">
-                  Web SmartCut
-                </span>
+            </div>
+          </div>
+        )}
+
+        {/* User Profile Bar at Bottom */}
+        <div className="flex items-center gap-2 border-t border-zinc-200/80 p-2.5">
+          <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-[11px] font-semibold text-white">
+            {initials(dataPengguna.nama)}
+          </div>
+          {!sidebarCollapsed && (
+            <div className="min-w-0 flex-1 leading-tight">
+              <p className="truncate text-xs font-semibold text-zinc-900">{dataPengguna.nama}</p>
+              <p className="truncate text-[10px] text-zinc-400 font-mono">{dataPengguna.email}</p>
+            </div>
+          )}
+          {!sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={keluarAkun}
+              title="Logout"
+              className="p-1.5 rounded text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+            >
+              <LogOut className="size-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+            className="hidden md:flex size-7 shrink-0 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+            title={sidebarCollapsed ? 'Perluas Sidebar' : 'Ciutkan Sidebar'}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen className="size-3.5" /> : <PanelLeftClose className="size-3.5" />}
+          </button>
+        </div>
+      </aside>
+
+      {/* MAIN CONTENT AREA */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Topbar Header */}
+        <header className="flex h-14 items-center justify-between gap-3 border-b border-zinc-200/80 bg-white px-4 sm:px-6">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="md:hidden p-1.5 rounded text-zinc-500 hover:bg-zinc-100"
+            >
+              <Scissors className="size-4" />
+            </button>
+            <div className="flex items-center gap-1.5 text-xs text-zinc-500">
+              <span className="font-medium text-zinc-400">SmartCut</span>
+              <span>/</span>
+              <span className="font-semibold text-zinc-900 capitalize">
+                {tabAktif === 'studio'
+                  ? 'Clipper Studio'
+                  : tabAktif === 'clips'
+                  ? 'Clip Library'
+                  : tabAktif === 'users'
+                  ? 'User Management'
+                  : tabAktif === 'transactions'
+                  ? 'Riwayat Transaksi (UC-13)'
+                  : tabAktif === 'all_clips'
+                  ? 'Audit Klip Pengguna (UC-14)'
+                  : 'Overview'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {/* Status Akun Pill */}
+            <div className="hidden sm:flex items-center gap-2 rounded-full border border-zinc-200/80 bg-zinc-50 px-3 py-1 text-xs">
+              <span className="text-zinc-500 text-[11px]">Akun:</span>
+              <span className="font-semibold text-zinc-800 text-[11px]">
+                {apakahAdmin ? 'Admin (Akses Penuh)' : apakahFree ? `Free (${dataPengguna.sisa_kuota} klip)` : 'Premium'}
+              </span>
+              {apakahFree && !apakahAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setTampilModalUpgrade(true)}
+                  className="rounded-full bg-[#004D3E] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#00382d] transition"
+                >
+                  Upgrade
+                </button>
               )}
             </div>
 
-            {sidebarOpen && (
-              <>
-                <div className="w-full bg-black text-white font-madimi text-sm py-3.5 px-5 rounded-full text-center mb-4">
-                  Riwayat Klip
-                </div>
-
-                <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                  {myClips.length === 0 ? (
-                    <p className="text-xs text-gray-400 text-center py-6">
-                      Belum ada klip.
-                    </p>
-                  ) : (
-                    myClips.map((clip) => {
-                      const isSelected = activeClip?.clip_id === clip.clip_id;
-                      return (
-                        <div
-                          key={clip.clip_id}
-                          onClick={() => setActiveClip(clip)}
-                          className={`p-2.5 rounded-xl cursor-pointer transition flex items-center gap-2.5 ${
-                            isSelected
-                              ? 'bg-[#004D3E] text-white'
-                              : 'hover:bg-gray-100 text-gray-800'
-                          }`}
-                        >
-                          {clip.thumbnail_url && (
-                            <img
-                              src={clip.thumbnail_url}
-                              alt=""
-                              className="w-11 h-8 object-cover rounded shrink-0 bg-gray-200"
-                            />
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <p className="text-xs font-semibold truncate">
-                              {clip.video_title}
-                            </p>
-                            <p
-                              className={`text-[10px] mt-0.5 ${
-                                isSelected ? 'text-[#B2DFDB]' : 'text-gray-400'
-                              }`}
-                            >
-                              {clip.segment_timestamp}
-                            </p>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-
-          <div className="pt-4 mt-4 border-t border-gray-100">
-            {sidebarOpen && (
-              <div className="mb-3 px-1">
-                <p className="text-xs font-bold text-gray-800 truncate">{user.nama}</p>
-                <p className="text-[11px] text-gray-400 truncate">{user.email}</p>
-              </div>
-            )}
+            {/* Quick Action: New Clip */}
             <button
               type="button"
-              onClick={handleLogout}
-              className="w-full bg-black hover:bg-gray-800 text-white font-madimi text-sm py-3 px-4 rounded-full text-center transition cursor-pointer"
+              onClick={() => setTabAktif('studio')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#004D3E] hover:bg-[#00382d] px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition"
             >
-              {sidebarOpen ? 'LOGOUT' : '⏻'}
+              <Plus className="size-3.5" />
+              <span>Klip Baru</span>
             </button>
           </div>
-        </aside>
+        </header>
 
-        <div className="flex-1 flex flex-col gap-6 min-w-0">
-          <div className="bg-white rounded-[20px] p-6 sm:p-7 shadow-md flex flex-col justify-between">
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-3 min-h-[40px] mb-5">
-                <label className="font-madimi text-xl sm:text-2xl text-black">
-                  Masukkan URL Youtube Disini
-                </label>
-
-                <div
-                  onClick={() => isFree && setShowUpgradeModal(true)}
-                  className={`bg-[#B2DFDB] px-4 py-1.5 rounded-full flex items-center gap-2.5 ${
-                    isFree ? 'cursor-pointer hover:brightness-95 transition' : ''
-                  }`}
-                >
-                  <span className="font-bold text-black text-xs sm:text-sm">
-                    Status Akun : {isFree ? `Free (${user.sisa_kuota}/2)` : 'Premium'}
-                  </span>
-                  {isFree && (
-                    <span className="bg-[#004D3E] text-white text-[11px] font-semibold px-2.5 py-0.5 rounded-full">
-                      Upgrade
-                    </span>
-                  )}
+        {/* CONTENT VIEWPORT */}
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#fafafa]">
+          {/* ========================================================================= */}
+          {/* TAB 1: CLIPPER STUDIO                                                     */}
+          {/* ========================================================================= */}
+          {tabAktif === 'studio' && (
+            <div className="max-w-6xl mx-auto space-y-5">
+              {/* Top Banner / URL Input */}
+              <div className="rounded-xl border border-zinc-200/80 bg-white p-4 sm:p-5 shadow-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
+                  <div>
+                    <h2 className="font-heading text-base font-bold text-zinc-900">
+                      Studio Pemotong Klip Video
+                    </h2>
+                    <p className="text-xs text-zinc-500 mt-0.5">
+                      Tempel tautan video YouTube untuk diproses secara otomatis dengan AI dan subtitle.
+                    </p>
+                  </div>
                 </div>
-              </div>
 
-              <div className="relative">
-                <input
-                  type="text"
-                  value={youtubeUrl}
-                  onChange={(e) => handleUrlChange(e.target.value)}
-                  placeholder="https://www.youtube.com/watch?v=..."
-                  className="w-full bg-[#004D3E] text-white placeholder-white/60 rounded-full px-5 py-3.5 text-sm outline-none"
-                />
-                {validatingUrl && (
-                  <div className="absolute right-4 top-3.5 text-xs text-[#B2DFDB]">
-                    Memuat info...
+                <div className="flex flex-col sm:flex-row items-center gap-2.5">
+                  <div className="relative flex-1 w-full">
+                    <input
+                      type="text"
+                      value={tautanYoutube}
+                      onChange={(e) => periksaTautanYoutube(e.target.value)}
+                      placeholder="https://www.youtube.com/watch?v=..."
+                      className="w-full pl-3.5 pr-10 py-2.5 rounded-lg border border-zinc-200 bg-zinc-50/50 text-xs text-zinc-900 placeholder:text-zinc-400 focus:bg-white focus:border-[#004D3E] focus:outline-none transition font-mono"
+                    />
+                    {sedangCekTautan && (
+                      <Loader2 className="absolute right-3 top-3 size-4 animate-spin text-zinc-400" />
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={mulaiPotongKlip}
+                    disabled={sedangMemproses || !tautanYoutube.trim()}
+                    className="w-full sm:w-auto px-5 py-2.5 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold shadow-xs transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    {sedangMemproses ? (
+                      <>
+                        <Loader2 className="size-4 animate-spin" />
+                        <span>Memproses Klip...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="size-4" />
+                        <span>Hasilkan Klip Video</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {pesanGalatTautan && (
+                  <p className="text-xs text-rose-600 mt-2 flex items-center gap-1.5 font-medium">
+                    <AlertCircle className="size-3.5" />
+                    <span>{pesanGalatTautan}</span>
+                  </p>
+                )}
+
+                {/* Info Metadata Video yang terdeteksi */}
+                {infoVideo && (
+                  <div className="mt-3.5 p-3 rounded-lg border border-zinc-100 bg-zinc-50/80 flex items-center gap-3 animate-in fade-in">
+                    <div className="size-10 rounded-md bg-zinc-200 overflow-hidden shrink-0">
+                      {infoVideo.thumbnail ? (
+                        <img src={infoVideo.thumbnail} alt="Thumbnail" className="size-full object-cover" />
+                      ) : (
+                        <Video className="size-full p-2.5 text-zinc-400" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-zinc-800 truncate">{infoVideo.title}</p>
+                      <p className="text-[11px] text-zinc-500 font-mono mt-0.5">
+                        Durasi: {infoVideo.duration_formatted || `${infoVideo.duration}s`} · YouTube Terverifikasi
+                      </p>
+                    </div>
                   </div>
                 )}
               </div>
 
-              {urlError && (
-                <p className="mt-2 text-xs text-red-600 font-medium">{urlError}</p>
-              )}
-
-              {videoMeta && (
-                <div className="mt-3.5 flex items-center gap-3.5 p-3 rounded-xl bg-gray-50 border border-gray-200">
-                  <img
-                    src={videoMeta.thumbnail_url}
-                    alt=""
-                    className="w-24 h-14 object-cover rounded-lg shrink-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold text-gray-900 truncate">
-                      {videoMeta.video_title}
-                    </p>
-                    <p className="text-[11px] text-gray-500 mt-0.5">
-                      {videoMeta.channel_name} • Durasi: {videoMeta.duration_formatted}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 mt-4">
-                <div
-                  onClick={() => (isFree ? setShowUpgradeModal(true) : setAddSubtitle(!addSubtitle))}
-                  className="bg-[#004D3E] rounded-[22px] px-5 py-3.5 flex items-center justify-between cursor-pointer select-none"
-                >
-                  <span className="font-madimi text-lg text-white">Auto Subtitle</span>
-                  <div className="w-8 h-8 bg-white rounded flex items-center justify-center text-black font-bold text-lg">
-                    {!isFree && addSubtitle ? '✓' : ''}
-                  </div>
-                </div>
-
-                <div
-                  onClick={() => (isFree ? setShowUpgradeModal(true) : setTranslateId(!translateId))}
-                  className="bg-[#004D3E] rounded-[22px] px-5 py-3.5 flex items-center justify-between cursor-pointer select-none"
-                >
-                  <span className="font-madimi text-lg text-white">
-                    Terjemahkan ke Indonesia
-                  </span>
-                  <div className="w-8 h-8 bg-white rounded flex items-center justify-center text-black font-bold text-lg">
-                    {!isFree && translateId ? '✓' : ''}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleCreateClip}
-              disabled={processingClip}
-              className="mt-4 w-full bg-[#004D3E] hover:bg-[#003b30] disabled:opacity-60 text-white font-madimi text-xl py-3.5 rounded-[22px] transition cursor-pointer"
-            >
-              {processingClip ? 'Sedang Memproses Klip...' : 'Buat Klip Sekarang'}
-            </button>
-          </div>
-
-          {activeClip && (
-            <div className="bg-white rounded-[20px] p-6 sm:p-7 shadow-md">
-              {activeClip.status_process === 'Processing' ? (
-                <div className="py-12 flex flex-col items-center justify-center text-center">
-                  <Loader2 className="w-8 h-8 text-[#004D3E] animate-spin mb-3" />
-                  <p className="text-sm font-bold text-gray-800">
-                    Memotong segmen video & audio...
-                  </p>
-                  <p className="text-xs text-gray-500 mt-1">
-                    Proses ini memerlukan waktu sekitar 15–25 detik.
-                  </p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
-                  <div className="lg:col-span-4 flex flex-col items-center">
-                    <div className="relative aspect-[9/16] w-full max-w-[230px] bg-black rounded-xl overflow-hidden border border-gray-200">
-                      {activeClip.download_url && (
-                        <video
-                          key={`${activeClip.clip_id}-${activeClip.file_path}`}
-                          src={`${API_BASE}${activeClip.download_url}?v=${encodeURIComponent(
-                            activeClip.file_path || activeClip.clip_id
-                          )}`}
-                          controls
-                          autoPlay
-                          playsInline
-                          className="w-full h-full object-cover bg-black"
-                        />
-                      )}
-
-                      {activeClip.has_watermark === 1 && (
-                        <div className="absolute top-2.5 left-2.5 right-2.5 pointer-events-none bg-black/65 text-white px-2 py-1 rounded text-[10px] font-semibold text-center">
-                          SmartCut Free
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="lg:col-span-8 flex flex-col justify-between h-full">
-                    <div>
-                      <div className="pb-4 border-b border-gray-100">
-                        <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">
-                          Hasil Potongan Klip
+              {/* Grid: Preview Stage (Kiri) & Output Options (Kanan) */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                {/* PREVIEW STAGE (KIRI - 2 Kolom) */}
+                <div className="lg:col-span-2 space-y-4">
+                  <div className="rounded-xl border border-zinc-200/80 bg-white overflow-hidden shadow-xs">
+                    <div className="flex items-center justify-between border-b border-zinc-100 px-4 py-2.5 bg-zinc-50/50">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-zinc-800">Preview Studio</span>
+                        <span className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] font-mono text-zinc-500">
+                          {aspekRasio} · {aspekRasio === '9:16' ? '1080×1920 (Vertical)' : '1920×1080 (Landscape)'}
                         </span>
-                        <h3 className="text-lg font-bold text-gray-900 mt-0.5 leading-snug">
-                          {activeClip.video_title}
-                        </h3>
                       </div>
+                      <span className="text-[11px] font-mono text-zinc-400">
+                        {klipAktif ? klipAktif.status_process : 'Standby'}
+                      </span>
+                    </div>
 
-                      <div className="grid grid-cols-3 gap-3 py-4 border-b border-gray-100">
-                        <div>
-                          <p className="text-[11px] text-gray-400">Rentang Waktu</p>
-                          <p className="text-xs font-bold text-gray-800 mt-0.5">
-                            {activeClip.segment_timestamp}
+                    {/* Video Player Display */}
+                    <div className="relative aspect-video w-full bg-zinc-950 flex items-center justify-center overflow-hidden">
+                      {klipAktif?.status_process === 'Completed' && klipAktif.video_url ? (
+                        <video
+                          src={`${ALAMAT_SERVER}${klipAktif.video_url}`}
+                          controls
+                          className="size-full object-contain"
+                          autoPlay={false}
+                        />
+                      ) : sedangMemproses ? (
+                        <div className="text-center p-6 space-y-3">
+                          <Loader2 className="size-8 text-[#004D3E] animate-spin mx-auto" />
+                          <p className="text-xs font-semibold text-white">Sedang Memproses Video...</p>
+                          <p className="text-[11px] text-zinc-400 max-w-xs">
+                            AI sedang memotong video, menempelkan subtitle otomatis, dan memformat rasio.
                           </p>
                         </div>
-                        <div>
-                          <p className="text-[11px] text-gray-400">Format Rasio</p>
-                          <p className="text-xs font-bold text-gray-800 mt-0.5">
-                            9:16 Vertikal (MP4)
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-[11px] text-gray-400">Watermark</p>
-                          <p className="text-xs font-bold text-gray-800 mt-0.5">
-                            {activeClip.has_watermark ? 'Aktif (Free)' : 'Tanpa Watermark'}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="py-4 border-b border-gray-100">
-                        <p className="text-xs font-semibold text-gray-700 mb-1.5">
-                          Catatan Transkrip Segmen
-                        </p>
-                        <p className="text-xs text-gray-600 leading-relaxed bg-gray-50 p-3.5 rounded-lg border border-gray-100">
-                          {formatCleanTranscript(activeClip.transcript_text)}
-                        </p>
-                      </div>
-
-                      {activeClip.logs && activeClip.logs.length > 0 && (
-                        <div className="py-4">
-                          <p className="text-xs font-semibold text-gray-700 mb-2">
-                            Status Proses Server
-                          </p>
-                          <div className="border border-gray-100 rounded-lg divide-y divide-gray-100 text-xs">
-                            {activeClip.logs.map((lg) => (
-                              <div
-                                key={lg.log_id}
-                                className="flex items-center justify-between px-3.5 py-2"
-                              >
-                                <span className="text-gray-600">{lg.process_type}</span>
-                                <span className="text-gray-400 font-medium">
-                                  {(lg.execution_time_ms / 1000).toFixed(1)} dtk
-                                </span>
-                              </div>
-                            ))}
-                          </div>
+                      ) : infoVideo?.video_id ? (
+                        <iframe
+                          src={`https://www.youtube.com/embed/${infoVideo.video_id}`}
+                          title="YouTube Player"
+                          className="size-full border-0"
+                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                          allowFullScreen
+                        />
+                      ) : (
+                        <div className="text-center p-8 text-zinc-500 space-y-2">
+                          <Film className="size-10 mx-auto text-zinc-700" />
+                          <p className="text-xs">Masukkan tautan YouTube di atas untuk melihat preview</p>
                         </div>
                       )}
                     </div>
 
-                    {activeClip.download_url && (
-                      <div className="pt-2">
-                        <a
-                          href={`${API_BASE}${activeClip.download_url}`}
-                          download={`SmartCut_Clip_${activeClip.clip_id}.mp4`}
-                          className="inline-flex items-center justify-center gap-2 bg-[#004D3E] hover:bg-[#00382d] text-white font-semibold text-xs px-6 py-3 rounded-lg transition"
+                    {/* Subtitle Preview Bar */}
+                    {pakaiSubtitle && (
+                      <div className="p-3 bg-zinc-900 border-t border-zinc-800 text-center">
+                        <p
+                          className={`text-xs inline-block px-3 py-1 rounded ${
+                            gayaSubtitle === 'clean'
+                              ? 'bg-zinc-800 text-white font-medium'
+                              : gayaSubtitle === 'karaoke'
+                              ? 'bg-zinc-950 text-emerald-400 font-bold uppercase tracking-wider'
+                              : 'bg-zinc-950 text-amber-300 font-black uppercase tracking-wider'
+                          }`}
                         >
-                          <Download className="w-4 h-4" />
-                          <span>Unduh File MP4</span>
-                        </a>
+                          "SmartCut AI secara instan memotong klip terbaik untuk konten Anda"
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Hasil Klip Terakhir & Download Card */}
+                  {klipAktif?.status_process === 'Completed' && (
+                    <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/60 flex items-center justify-between gap-3 animate-in fade-in">
+                      <div className="flex items-center gap-3">
+                        <div className="size-8 rounded-lg bg-[#004D3E] text-white flex items-center justify-center shrink-0">
+                          <CheckCircle2 className="size-4" />
+                        </div>
+                        <div>
+                          <p className="text-xs font-bold text-zinc-900">Klip Video Siap Digunakan!</p>
+                          <p className="text-[11px] text-zinc-600">
+                            Durasi: {klipAktif.duration_seconds || 37} detik · Resolusi Full HD
+                          </p>
+                        </div>
+                      </div>
+
+                      <a
+                        href={`${ALAMAT_SERVER}/api/videos/${klipAktif.clip_id}/download`}
+                        download
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold shadow-xs transition"
+                      >
+                        <Download className="size-3.5" />
+                        <span>Unduh MP4</span>
+                      </a>
+                    </div>
+                  )}
+                </div>
+
+                {/* OUTPUT OPTIONS (KANAN - 1 Kolom) */}
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-zinc-200/80 bg-white p-4 shadow-xs space-y-4">
+                    <h3 className="font-heading text-xs font-bold uppercase tracking-wider text-zinc-400">
+                      Pengaturan Format Output
+                    </h3>
+
+                    {/* Aspek Rasio Segmented Control */}
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                        Aspek Rasio Video
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setAspekRasio('9:16')}
+                          className={`p-2.5 rounded-lg border text-left transition-all ${
+                            aspekRasio === '9:16'
+                              ? 'border-[#004D3E] bg-[#004D3E]/5 text-[#004D3E] font-semibold'
+                              : 'border-zinc-200 hover:bg-zinc-50 text-zinc-600'
+                          }`}
+                        >
+                          <p className="text-xs font-bold">Shorts 9:16</p>
+                          <p className="text-[10px] text-zinc-400 mt-0.5">TikTok / Reels</p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setAspekRasio('16:9')}
+                          className={`p-2.5 rounded-lg border text-left transition-all ${
+                            aspekRasio === '16:9'
+                              ? 'border-[#004D3E] bg-[#004D3E]/5 text-[#004D3E] font-semibold'
+                              : 'border-zinc-200 hover:bg-zinc-50 text-zinc-600'
+                          }`}
+                        >
+                          <p className="text-xs font-bold">Landscape 16:9</p>
+                          <p className="text-[10px] text-zinc-400 mt-0.5">YouTube / Web</p>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Toggles Subtitle & Terjemahan */}
+                    <div className="space-y-3 pt-2 border-t border-zinc-100">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="text-xs font-medium text-zinc-800">Auto Subtitle</p>
+                          <p className="text-[10px] text-zinc-400">Deteksi suara ke teks otomatis</p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          onClick={() => setPakaiSubtitle(!pakaiSubtitle)}
+                          className={`relative h-5 w-9 rounded-full transition-colors ${
+                            pakaiSubtitle ? 'bg-[#004D3E]' : 'bg-zinc-200'
+                          }`}
+                        >
+                          <span
+                            className={`absolute left-0.5 top-0.5 size-4 rounded-full bg-white shadow-xs transition-transform ${
+                              pakaiSubtitle ? 'translate-x-4' : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="text-xs font-medium text-zinc-800">Terjemah Bahasa Indonesia</p>
+                          <p className="text-[10px] text-zinc-400">Terjemahkan audio asing ke ID</p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          onClick={() => setTerjemahIndonesia(!terjemahIndonesia)}
+                          className={`relative h-5 w-9 rounded-full transition-colors ${
+                            terjemahIndonesia ? 'bg-[#004D3E]' : 'bg-zinc-200'
+                          }`}
+                        >
+                          <span
+                            className={`absolute left-0.5 top-0.5 size-4 rounded-full bg-white shadow-xs transition-transform ${
+                              terjemahIndonesia ? 'translate-x-4' : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Gaya Teks Subtitle */}
+                    {pakaiSubtitle && (
+                      <div className="pt-2 border-t border-zinc-100">
+                        <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                          Gaya Subtitle
+                        </label>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {['clean', 'bold', 'karaoke'].map((gaya) => (
+                            <button
+                              key={gaya}
+                              type="button"
+                              onClick={() => setGayaSubtitle(gaya)}
+                              className={`py-1.5 px-2 rounded text-center capitalize text-xs transition ${
+                                gayaSubtitle === gaya
+                                  ? 'bg-zinc-900 text-white font-semibold shadow-xs'
+                                  : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200/70'
+                              }`}
+                            >
+                              {gaya}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* ========================================================================= */}
+          {/* TAB 2: OVERVIEW ANALYTICS (ALA V0)                                        */}
+          {/* ========================================================================= */}
+          {tabAktif === 'overview' && (
+            <div className="max-w-6xl mx-auto space-y-6">
+              <div>
+                <h2 className="font-heading text-lg font-bold text-zinc-900">Workspace Overview</h2>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  Ringkasan metrik pipeline video, total klip, dan performa akun SmartCut.
+                </p>
+              </div>
+
+              {/* Grid 4 Kartu Metrik dengan Sparklines */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {/* Metrik 1: Total Pengguna */}
+                <div className="rounded-xl border border-zinc-200/80 bg-white p-4 shadow-xs space-y-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-zinc-500">Total Pengguna</span>
+                    <span className="inline-flex items-center gap-0.5 text-emerald-600 font-semibold text-[11px]">
+                      <ArrowUpRight className="size-3" /> +12.5%
+                    </span>
+                  </div>
+                  <p className="font-heading text-2xl font-bold tracking-tight text-zinc-900">
+                    {statistikAdmin.total_pengguna || 4}
+                  </p>
+                  <Sparkline data={[2, 3, 3, 4, 4, 4, 4]} good={true} />
+                  <p className="text-[10px] text-zinc-400">Pengguna terdaftar di sistem</p>
+                </div>
+
+                {/* Metrik 2: Klip Dihasilkan */}
+                <div className="rounded-xl border border-zinc-200/80 bg-white p-4 shadow-xs space-y-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-zinc-500">Klip Dihasilkan</span>
+                    <span className="inline-flex items-center gap-0.5 text-emerald-600 font-semibold text-[11px]">
+                      <ArrowUpRight className="size-3" /> +24%
+                    </span>
+                  </div>
+                  <p className="font-heading text-2xl font-bold tracking-tight text-zinc-900">
+                    {statistikAdmin.total_klip_dibuat || daftarRiwayat.length || 12}
+                  </p>
+                  <Sparkline data={[5, 7, 8, 10, 9, 11, 12]} good={true} />
+                  <p className="text-[10px] text-zinc-400">Total klip video ter-render</p>
+                </div>
+
+                {/* Metrik 3: Pengguna Premium */}
+                <div className="rounded-xl border border-zinc-200/80 bg-white p-4 shadow-xs space-y-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-zinc-500">Pelanggan Premium</span>
+                    <span className="inline-flex items-center gap-0.5 text-emerald-600 font-semibold text-[11px]">
+                      <ArrowUpRight className="size-3" /> Aktif
+                    </span>
+                  </div>
+                  <p className="font-heading text-2xl font-bold tracking-tight text-zinc-900">
+                    {statistikAdmin.pengguna_premium || 2}
+                  </p>
+                  <Sparkline data={[1, 1, 2, 2, 2, 2, 2]} good={true} />
+                  <p className="text-[10px] text-zinc-400">User dengan akses tanpa batas</p>
+                </div>
+
+                {/* Metrik 4: Estimasi Omzet */}
+                <div className="rounded-xl border border-zinc-200/80 bg-white p-4 shadow-xs space-y-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-zinc-500">Estimasi Omzet</span>
+                    <span className="inline-flex items-center gap-0.5 text-emerald-600 font-semibold text-[11px]">
+                      <ArrowUpRight className="size-3" /> IDR
+                    </span>
+                  </div>
+                  <p className="font-heading text-2xl font-bold tracking-tight text-[#004D3E]">
+                    Rp {Number(statistikAdmin.estimasi_pendapatan_idr || 117000).toLocaleString('id-ID')}
+                  </p>
+                  <Sparkline data={[39000, 78000, 78000, 117000, 117000]} good={true} />
+                  <p className="text-[10px] text-zinc-400">Pendapatan langganan premium</p>
+                </div>
+              </div>
+
+              {/* Klip Terbaru di Overview */}
+              <div className="rounded-xl border border-zinc-200/80 bg-white p-5 shadow-xs">
+                <div className="flex items-center justify-between mb-4">
+                  <h3 className="font-heading text-sm font-bold text-zinc-900">Riwayat Klip Terbaru</h3>
+                  <button
+                    type="button"
+                    onClick={() => setTabAktif('clips')}
+                    className="text-xs text-[#004D3E] font-semibold hover:underline"
+                  >
+                    Lihat Semua Klip →
+                  </button>
+                </div>
+
+                {daftarRiwayat.length === 0 ? (
+                  <p className="text-xs text-zinc-400 py-6 text-center">Belum ada klip yang dibuat.</p>
+                ) : (
+                  <div className="divide-y divide-zinc-100">
+                    {daftarRiwayat.slice(0, 4).map((klip) => (
+                      <div key={klip.clip_id} className="py-3 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="size-9 rounded-md bg-zinc-100 flex items-center justify-center shrink-0">
+                            <Film className="size-4 text-zinc-600" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-zinc-900 truncate">
+                              {klip.title || `Klip Video #${klip.clip_id}`}
+                            </p>
+                            <p className="text-[11px] text-zinc-400 font-mono mt-0.5">
+                              {klip.duration_seconds || 37} detik · {klip.created_at || 'Baru saja'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <a
+                          href={`${ALAMAT_SERVER}/api/videos/${klip.clip_id}/download`}
+                          download
+                          className="p-1.5 rounded-lg border border-zinc-200 hover:bg-zinc-50 text-zinc-600 transition"
+                          title="Unduh Klip"
+                        >
+                          <Download className="size-3.5" />
+                        </a>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ========================================================================= */}
+          {/* TAB 3: CLIP LIBRARY                                                       */}
+          {/* ========================================================================= */}
+          {tabAktif === 'clips' && (
+            <div className="max-w-6xl mx-auto space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-lg font-bold text-zinc-900">Clip Library</h2>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    Daftar seluruh klip video yang pernah diproses dan siap untuk diunduh.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={muatRiwayatKlip}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-700 shadow-xs transition"
+                >
+                  <RefreshCw className="size-3.5" />
+                  <span>Segarkan</span>
+                </button>
+              </div>
+
+              {daftarRiwayat.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-zinc-200 bg-white p-12 text-center space-y-3">
+                  <Film className="size-10 mx-auto text-zinc-400" />
+                  <p className="text-sm font-semibold text-zinc-800">Pustaka Klip Masih Kosong</p>
+                  <p className="text-xs text-zinc-400 max-w-sm mx-auto">
+                    Anda belum membuat klip video. Buka Clipper Studio untuk mulai memotong video YouTube pertama Anda!
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setTabAktif('studio')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#004D3E] text-white text-xs font-semibold shadow-xs transition"
+                  >
+                    <Plus className="size-3.5" />
+                    <span>Buat Klip Sekarang</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-zinc-200/80 bg-white overflow-hidden shadow-xs">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-zinc-200 bg-zinc-50/80 text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
+                        <th className="px-4 py-3">Judul Klip</th>
+                        <th className="px-3 py-3">Durasi</th>
+                        <th className="px-3 py-3">Status</th>
+                        <th className="px-3 py-3">Waktu Pembuatan</th>
+                        <th className="px-4 py-3 text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-100">
+                      {daftarRiwayat.map((klip) => (
+                        <tr key={klip.clip_id} className="hover:bg-zinc-50/80 transition-colors">
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-3">
+                              <div className="size-8 rounded bg-zinc-100 flex items-center justify-center shrink-0">
+                                <Film className="size-4 text-zinc-500" />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="font-semibold text-zinc-900 truncate">
+                                  {klip.title || `Klip Video #${klip.clip_id}`}
+                                </p>
+                                <p className="text-[11px] text-zinc-400 font-mono">
+                                  ID: {klip.clip_id}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 font-mono text-zinc-600">
+                            {klip.duration_seconds || 37}s
+                          </td>
+                          <td className="px-3 py-3">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              Ready
+                            </span>
+                          </td>
+                          <td className="px-3 py-3 text-zinc-500">
+                            {klip.created_at || 'Tersedia'}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setKlipAktif(klip);
+                                  setTabAktif('studio');
+                                }}
+                                className="px-2.5 py-1 rounded border border-zinc-200 hover:bg-zinc-100 text-zinc-700 font-medium text-[11px] transition"
+                              >
+                                Preview
+                              </button>
+                              <a
+                                href={`${ALAMAT_SERVER}/api/videos/${klip.clip_id}/download`}
+                                download
+                                className="p-1 rounded bg-[#004D3E] hover:bg-[#00382d] text-white transition"
+                                title="Unduh Video MP4"
+                              >
+                                <Download className="size-3.5" />
+                              </a>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
           )}
-        </div>
+
+          {/* ========================================================================= */}
+          {/* TAB 4: USER MANAGEMENT ADMIN (ALA V0 + REVISI ASDOS)                      */}
+          {/* ========================================================================= */}
+          {tabAktif === 'users' && apakahAdmin && (
+            <div className="max-w-6xl mx-auto space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-lg font-bold text-zinc-900">User Management</h2>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    Kelola otorisasi akun pengguna, filter role, dan tetapkan batas kuota gratis terpusat.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => muatDaftarPenggunaAdmin(kataKunciPengguna, filterRolePengguna, filterStatusAkun)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-700 shadow-xs transition"
+                >
+                  <RefreshCw className="size-3.5" />
+                  <span>Segarkan Data</span>
+                </button>
+              </div>
+
+              {/* PENGATURAN KEBIJAKAN TERPUSAT (UC-16 & UC-17) */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {/* CARD KEBIJAKAN KUOTA TERPUSAT (REVISI ASDOS & UC-17) */}
+                <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-4 shadow-xs flex flex-col justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="size-8 rounded-lg bg-[#004D3E] text-white flex items-center justify-center shrink-0 mt-0.5">
+                      <SlidersHorizontal className="size-4" />
+                    </div>
+                    <div>
+                      <h4 className="text-xs font-bold text-[#004D3E]">
+                        Batas Kuota Pengguna Gratis (UC-17)
+                      </h4>
+                      <p className="text-[11px] text-zinc-600 mt-0.5">
+                        Tentukan kuota klip default untuk semua akun Free. Perubahan diterapkan serentak.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-emerald-200/50">
+                    <div className="flex items-center bg-white border border-emerald-200 rounded-lg px-2.5 py-1 shadow-2xs">
+                      <span className="text-xs font-medium text-zinc-500 mr-2">Kuota:</span>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={kuotaGlobalFree}
+                        onChange={(e) => setKuotaGlobalFree(Math.max(0, parseInt(e.target.value) || 0))}
+                        className="w-12 text-center font-bold text-xs text-[#004D3E] outline-none"
+                      />
+                      <span className="text-[11px] text-zinc-400 ml-1">klip</span>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={sedangSimpanKuotaGlobal}
+                      onClick={() => setTampilModalKonfirmasiKuota(true)}
+                      className="bg-[#004D3E] hover:bg-[#00382d] text-white font-semibold text-xs px-3 py-1.5 rounded-lg shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="size-3.5" />
+                      <span>Terapkan ke Semua Free</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* CARD PENGATURAN HARGA LANGGANAN DINAMIS (UC-16) */}
+                <div className="rounded-xl border border-amber-200/80 bg-amber-50/40 p-4 shadow-xs flex flex-col justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="size-8 rounded-lg bg-amber-700 text-white flex items-center justify-center shrink-0 mt-0.5">
+                      <Wallet className="size-4" />
+                    </div>
+                    <div>
+                      <h4 className="text-xs font-bold text-amber-900">
+                        Harga Paket Langganan Premium (UC-16)
+                      </h4>
+                      <p className="text-[11px] text-zinc-600 mt-0.5">
+                        Nominal tagihan transaksi Midtrans saat upgrade akun pengguna.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-amber-200/50">
+                    <div className="flex items-center bg-white border border-amber-300 rounded-lg px-2.5 py-1 shadow-2xs">
+                      <span className="text-xs font-medium text-zinc-500 mr-1.5">Rp</span>
+                      <input
+                        type="number"
+                        min="1000"
+                        step="1000"
+                        value={hargaPremiumBaru}
+                        onChange={(e) => setHargaPremiumBaru(e.target.value)}
+                        className="w-24 font-bold text-xs text-amber-900 outline-none"
+                      />
+                      <span className="text-[11px] text-zinc-400 ml-1">/ bln</span>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={sedangSimpanHarga}
+                      onClick={simpanHargaPremium}
+                      className="bg-amber-700 hover:bg-amber-800 text-white font-semibold text-xs px-3 py-1.5 rounded-lg shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {sedangSimpanHarga ? (
+                        <>
+                          <Loader2 className="size-3.5 animate-spin" />
+                          <span>Menyimpan...</span>
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="size-3.5" />
+                          <span>Simpan Harga</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* FILTER & PENCARIAN USER */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="relative flex-1 min-w-[200px] max-w-sm">
+                  <Search className="absolute left-3 top-2.5 size-3.5 text-zinc-400" />
+                  <input
+                    type="text"
+                    value={kataKunciPengguna}
+                    onChange={(e) => setKataKunciPengguna(e.target.value)}
+                    placeholder="Cari nama atau email..."
+                    className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs placeholder:text-zinc-400 focus:border-[#004D3E] focus:outline-none transition"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <select
+                    value={filterRolePengguna}
+                    onChange={(e) => setFilterRolePengguna(e.target.value)}
+                    className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-700 outline-none"
+                  >
+                    <option value="">Semua Role</option>
+                    <option value="user">User</option>
+                    <option value="admin">Admin</option>
+                  </select>
+
+                  <select
+                    value={filterStatusAkun}
+                    onChange={(e) => setFilterStatusAkun(e.target.value)}
+                    className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-700 outline-none"
+                  >
+                    <option value="">Semua Status</option>
+                    <option value="Free">Free</option>
+                    <option value="Premium">Premium</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* TABEL PENGGUNA TERDAFTAR (ALA V0 USERS TABLE) */}
+              <div className="rounded-xl border border-zinc-200/80 bg-white overflow-hidden shadow-xs">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-zinc-200 bg-zinc-50/80 text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
+                      <th className="px-4 py-3">Pengguna</th>
+                      <th className="px-3 py-3">Plan</th>
+                      <th className="px-3 py-3">Role</th>
+                      <th className="px-3 py-3 text-right">Klip Dibuat</th>
+                      <th className="px-3 py-3">Sisa Kuota</th>
+                      <th className="px-3 py-3">Status Akses</th>
+                      <th className="px-4 py-3 text-right">Aksi Cepat</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-100">
+                    {daftarPenggunaAdmin.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-8 text-center text-zinc-400 text-xs">
+                          {sedangMemuatAdmin ? 'Memuat data pengguna...' : 'Tidak ada pengguna ditemukan.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      daftarPenggunaAdmin.map((item) => {
+                        const apakahAdminUtama = item.email.toLowerCase() === 'admin@smartcut.com';
+                        const apakahAkunAdmin = item.role === 'admin' || apakahAdminUtama;
+                        const apakahAktif = Number(item.is_active) === 1;
+                        const sedangDiproses = idAksiPengguna === item.user_id;
+
+                        return (
+                          <tr key={item.user_id} className="hover:bg-zinc-50/80 transition-colors">
+                            {/* User Avatar & Name */}
+                            <td className="px-4 py-3">
+                              <div className="flex items-center gap-3">
+                                <div className="size-7 rounded-full border border-zinc-200 bg-zinc-100 flex items-center justify-center font-bold text-[10px] text-zinc-700 shrink-0">
+                                  {initials(item.nama)}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-zinc-900 truncate">{item.nama}</p>
+                                  <p className="text-[11px] text-zinc-400 font-mono truncate">{item.email}</p>
+                                </div>
+                              </div>
+                            </td>
+
+                            {/* Plan Badge */}
+                            <td className="px-3 py-3">
+                              {apakahAkunAdmin ? (
+                                <span className="text-zinc-400 font-bold text-xs">—</span>
+                              ) : (
+                                <span
+                                  className={`inline-flex px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                                    item.account_status === 'Premium'
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                      : 'bg-zinc-50 text-zinc-700 border-zinc-200'
+                                  }`}
+                                >
+                                  {item.account_status}
+                                </span>
+                              )}
+                            </td>
+
+                            {/* Role Badge */}
+                            <td className="px-3 py-3">
+                              <span
+                                className={`inline-flex px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                  apakahAkunAdmin
+                                    ? 'bg-[#004D3E] text-white'
+                                    : 'bg-zinc-100 text-zinc-600'
+                                }`}
+                              >
+                                {apakahAkunAdmin ? 'Admin' : 'User'}
+                              </span>
+                            </td>
+
+                            {/* Clips Count */}
+                            <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-zinc-700">
+                              {item.jumlah_klip || 0}
+                            </td>
+
+                            {/* Sisa Kuota Bar */}
+                            <td className="px-3 py-3">
+                              {apakahAkunAdmin ? (
+                                <span className="font-semibold text-zinc-500 text-xs">Akses Penuh</span>
+                              ) : (
+                                <div className="flex items-center gap-2">
+                                  <div className="h-1.5 w-16 overflow-hidden rounded-full bg-zinc-200">
+                                    <div
+                                      className="h-full rounded-full bg-[#004D3E]"
+                                      style={{
+                                        width: `${Math.min(100, (Number(item.sisa_kuota) / Math.max(1, kuotaGlobalFree)) * 100)}%`,
+                                      }}
+                                    />
+                                  </div>
+                                  <span className="font-mono text-[11px] text-zinc-600 font-medium">
+                                    {item.sisa_kuota} klip
+                                  </span>
+                                </div>
+                              )}
+                            </td>
+
+                            {/* Status Akses */}
+                            <td className="px-3 py-3">
+                              <span
+                                className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                  apakahAktif
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                }`}
+                              >
+                                {apakahAktif ? 'Aktif' : 'Banned'}
+                              </span>
+                            </td>
+
+                            {/* Aksi Cepat */}
+                            <td className="px-4 py-3 text-right">
+                              {apakahAkunAdmin ? (
+                                <span className="text-[11px] font-medium text-zinc-400 italic">
+                                  Akun Sistem
+                                </span>
+                              ) : (
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={sedangDiproses}
+                                    onClick={() => ubahStatusLanggananPengguna(item)}
+                                    className="px-2 py-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 font-semibold text-[10px] transition cursor-pointer disabled:opacity-50"
+                                    title="Toggle Free / Premium"
+                                  >
+                                    {item.account_status === 'Premium' ? 'Set Free' : 'Set Premium'}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    disabled={sedangDiproses}
+                                    onClick={() => ubahStatusAktifPengguna(item)}
+                                    className={`px-2 py-1 rounded font-semibold text-[10px] transition cursor-pointer disabled:opacity-50 ${
+                                      apakahAktif
+                                        ? 'bg-rose-50 hover:bg-rose-100 text-rose-700'
+                                        : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                                    }`}
+                                    title={apakahAktif ? 'Nonaktifkan Akun' : 'Buka Blokir'}
+                                  >
+                                    {apakahAktif ? 'Ban' : 'Aktif'}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    disabled={sedangDiproses}
+                                    onClick={() => hapusAkunPengguna(item)}
+                                    className="p-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-600 transition cursor-pointer disabled:opacity-50"
+                                    title="Hapus Akun"
+                                  >
+                                    <Trash2 className="size-3" />
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* ========================================================================= */}
+          {/* TAB ADMIN: RIWAYAT TRANSAKSI MIDTRANS (UC-13)                            */}
+          {/* ========================================================================= */}
+          {tabAktif === 'transactions' && apakahAdmin && (
+            <div className="max-w-6xl mx-auto space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-lg font-bold text-zinc-900">Riwayat Transaksi Midtrans</h2>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    Monitoring transaksi pembayaran langganan pengguna melalui Midtrans payment gateway (UC-13).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => muatTransaksiAdmin(filterStatusTransaksi)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-700 shadow-xs transition cursor-pointer"
+                >
+                  <RefreshCw className="size-3.5" />
+                  <span>Segarkan Transaksi</span>
+                </button>
+              </div>
+
+              {/* STATISTIK RINGKAS TRANSAKSI */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-xl border border-zinc-200/80 bg-white shadow-xs">
+                  <div className="flex items-center justify-between text-zinc-400 mb-1">
+                    <span className="text-[11px] font-medium text-zinc-500">Total Transaksi</span>
+                    <Wallet className="size-4 text-zinc-400" />
+                  </div>
+                  <p className="font-heading text-xl font-bold text-zinc-900">{daftarTransaksiAdmin.length}</p>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-emerald-200/80 bg-emerald-50/40 shadow-xs">
+                  <div className="flex items-center justify-between text-emerald-600 mb-1">
+                    <span className="text-[11px] font-medium text-emerald-700">Transaksi Sukses</span>
+                    <CheckCircle2 className="size-4 text-emerald-600" />
+                  </div>
+                  <p className="font-heading text-xl font-bold text-[#004D3E]">
+                    {daftarTransaksiAdmin.filter((t) => t.payment_status === 'success').length}
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-zinc-200/80 bg-white shadow-xs">
+                  <div className="flex items-center justify-between text-zinc-400 mb-1">
+                    <span className="text-[11px] font-medium text-zinc-500">Total Pendapatan Sukses</span>
+                    <Sparkles className="size-4 text-amber-500" />
+                  </div>
+                  <p className="font-heading text-xl font-bold text-zinc-900">
+                    Rp{' '}
+                    {daftarTransaksiAdmin
+                      .filter((t) => t.payment_status === 'success')
+                      .reduce((acc, t) => acc + (t.amount || 0), 0)
+                      .toLocaleString('id-ID')}
+                  </p>
+                </div>
+              </div>
+
+              {/* FILTER STATUS TRANSAKSI */}
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs text-zinc-500 font-medium">Filter Status:</span>
+                  {['', 'success', 'pending', 'failed'].map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setFilterStatusTransaksi(st)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                        filterStatusTransaksi === st
+                          ? 'bg-[#004D3E] text-white'
+                          : 'bg-zinc-100 hover:bg-zinc-200 text-zinc-600'
+                      }`}
+                    >
+                      {st === '' ? 'Semua' : st === 'success' ? 'Sukses' : st === 'pending' ? 'Pending' : 'Gagal'}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11px] text-zinc-400">
+                  Menampilkan {daftarTransaksiAdmin.length} rekaman
+                </span>
+              </div>
+
+              {/* TABEL TRANSAKSI */}
+              <div className="rounded-xl border border-zinc-200/80 bg-white shadow-xs overflow-hidden">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-500 uppercase tracking-wider text-[10px] font-bold">
+                    <tr>
+                      <th className="px-4 py-3">Order ID / Tanggal</th>
+                      <th className="px-4 py-3">Pengguna</th>
+                      <th className="px-4 py-3">Nominal Tagihan</th>
+                      <th className="px-4 py-3">Metode Bayar</th>
+                      <th className="px-4 py-3">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200/60">
+                    {daftarTransaksiAdmin.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-12 text-center text-zinc-400">
+                          Tidak ada data transaksi pembayaran yang ditemukan.
+                        </td>
+                      </tr>
+                    ) : (
+                      daftarTransaksiAdmin.map((tr) => (
+                        <tr key={tr.transaction_id || tr.order_id} className="hover:bg-zinc-50/70 transition">
+                          <td className="px-4 py-3">
+                            <span className="font-mono font-semibold text-zinc-900 block">{tr.order_id}</span>
+                            <span className="text-[10px] text-zinc-400">{tr.created_at || '-'}</span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="font-medium text-zinc-900 block">{tr.nama_pengguna || `User #${tr.user_id}`}</span>
+                            <span className="text-[11px] text-zinc-500">{tr.email_pengguna || '-'}</span>
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-zinc-900">
+                            Rp {(tr.amount || 0).toLocaleString('id-ID')}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="px-2 py-0.5 rounded bg-zinc-100 text-zinc-700 font-mono text-[10px] font-medium uppercase">
+                              {tr.payment_type || 'Midtrans Snap'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            {tr.payment_status === 'success' ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                                <CheckCircle2 className="size-3" />
+                                <span>Sukses</span>
+                              </span>
+                            ) : tr.payment_status === 'pending' ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                                <Clock className="size-3" />
+                                <span>Pending</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800">
+                                <AlertCircle className="size-3" />
+                                <span>Gagal</span>
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* ========================================================================= */}
+          {/* TAB ADMIN: AUDIT LOG KLIP VIDEO USER (UC-14)                              */}
+          {/* ========================================================================= */}
+          {tabAktif === 'all_clips' && apakahAdmin && (
+            <div className="max-w-6xl mx-auto space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-lg font-bold text-zinc-900">Audit Log Pembuatan Klip Pengguna</h2>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    Pemantauan status pemrosesan video, log eksekusi FFmpeg, dan metadata klip seluruh pengguna (UC-14).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => muatKlipAdmin(filterStatusKlipAdmin)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-700 shadow-xs transition cursor-pointer"
+                >
+                  <RefreshCw className="size-3.5" />
+                  <span>Segarkan Klip</span>
+                </button>
+              </div>
+
+              {/* STATISTIK RINGKAS AUDIT KLIP */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-xl border border-zinc-200/80 bg-white shadow-xs">
+                  <div className="flex items-center justify-between text-zinc-400 mb-1">
+                    <span className="text-[11px] font-medium text-zinc-500">Total Klip Diproses</span>
+                    <Film className="size-4 text-zinc-400" />
+                  </div>
+                  <p className="font-heading text-xl font-bold text-zinc-900">{daftarKlipAdmin.length}</p>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-emerald-200/80 bg-emerald-50/40 shadow-xs">
+                  <div className="flex items-center justify-between text-emerald-600 mb-1">
+                    <span className="text-[11px] font-medium text-emerald-700">Klip Selesai (Completed)</span>
+                    <CheckCircle2 className="size-4 text-emerald-600" />
+                  </div>
+                  <p className="font-heading text-xl font-bold text-[#004D3E]">
+                    {daftarKlipAdmin.filter((c) => c.status_process === 'Completed').length}
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-zinc-200/80 bg-white shadow-xs">
+                  <div className="flex items-center justify-between text-zinc-400 mb-1">
+                    <span className="text-[11px] font-medium text-zinc-500">Rata-Rata Waktu Render</span>
+                    <Clock className="size-4 text-zinc-400" />
+                  </div>
+                  <p className="font-heading text-xl font-bold text-zinc-900">
+                    {(() => {
+                      const validTimes = daftarKlipAdmin
+                        .filter((c) => c.execution_time_ms && c.execution_time_ms > 0)
+                        .map((c) => c.execution_time_ms);
+                      if (validTimes.length === 0) return '0 ms';
+                      const avg = Math.round(validTimes.reduce((a, b) => a + b, 0) / validTimes.length);
+                      return `${avg.toLocaleString('id-ID')} ms`;
+                    })()}
+                  </p>
+                </div>
+              </div>
+
+              {/* FILTER STATUS KLIP */}
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs text-zinc-500 font-medium">Filter Status:</span>
+                  {['', 'Completed', 'Processing', 'Failed'].map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setFilterStatusKlipAdmin(st)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                        filterStatusKlipAdmin === st
+                          ? 'bg-[#004D3E] text-white'
+                          : 'bg-zinc-100 hover:bg-zinc-200 text-zinc-600'
+                      }`}
+                    >
+                      {st === '' ? 'Semua' : st}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11px] text-zinc-400">
+                  Menampilkan {daftarKlipAdmin.length} klip
+                </span>
+              </div>
+
+              {/* TABEL AUDIT KLIP */}
+              <div className="rounded-xl border border-zinc-200/80 bg-white shadow-xs overflow-hidden">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-500 uppercase tracking-wider text-[10px] font-bold">
+                    <tr>
+                      <th className="px-4 py-3">ID / Judul Video</th>
+                      <th className="px-4 py-3">Pengguna</th>
+                      <th className="px-4 py-3">Segmen & Fitur</th>
+                      <th className="px-4 py-3">Waktu Render</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200/60">
+                    {daftarKlipAdmin.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-12 text-center text-zinc-400">
+                          Tidak ada rekaman klip video yang ditemukan.
+                        </td>
+                      </tr>
+                    ) : (
+                      daftarKlipAdmin.map((klip) => (
+                        <tr key={klip.clip_id} className="hover:bg-zinc-50/70 transition">
+                          <td className="px-4 py-3 max-w-[220px]">
+                            <span className="font-mono text-[10px] text-zinc-400 block">#{klip.clip_id}</span>
+                            <span className="font-semibold text-zinc-900 truncate block" title={klip.video_title}>
+                              {klip.video_title || 'Video YouTube'}
+                            </span>
+                            {klip.youtube_url && (
+                              <a
+                                href={klip.youtube_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-[10px] text-[#004D3E] hover:underline"
+                              >
+                                <span>Lihat Sumber</span>
+                                <ExternalLink className="size-2.5" />
+                              </a>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="font-medium text-zinc-900 block">{klip.nama_pengguna || `User #${klip.user_id}`}</span>
+                            <span className="text-[11px] text-zinc-500">{klip.email_pengguna || '-'}</span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="font-mono text-[11px] text-zinc-700 block">{klip.segment_timestamp || '-'}</span>
+                            <div className="flex items-center gap-1 mt-1">
+                              {klip.has_subtitle ? (
+                                <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 text-[9px] font-bold">
+                                  {klip.subtitle_lang === 'id' ? '[ID] Sub' : '[SUB]'}
+                                </span>
+                              ) : null}
+                              {klip.has_watermark ? (
+                                <span className="px-1.5 py-0.2 rounded bg-amber-50 text-amber-700 text-[9px] font-bold">
+                                  WM
+                                </span>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 font-mono text-zinc-600">
+                            {klip.execution_time_ms ? `${klip.execution_time_ms.toLocaleString('id-ID')} ms` : '-'}
+                          </td>
+                          <td className="px-4 py-3">
+                            {klip.status_process === 'Completed' ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                                <CheckCircle2 className="size-3" />
+                                <span>Completed</span>
+                              </span>
+                            ) : klip.status_process === 'Processing' ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800">
+                                <Loader2 className="size-3 animate-spin" />
+                                <span>Processing</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800">
+                                <AlertCircle className="size-3" />
+                                <span>Failed</span>
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            {klip.file_path && klip.status_process === 'Completed' ? (
+                              <a
+                                href={`${ALAMAT_SERVER}/api/clips/${klip.clip_id}/download`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-xs font-medium transition cursor-pointer"
+                              >
+                                <Download className="size-3" />
+                                <span>Unduh</span>
+                              </a>
+                            ) : (
+                              <span className="text-zinc-300 text-xs">-</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </main>
       </div>
 
-      {showUpgradeModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-xl">
-            <h3 className="text-lg font-bold text-gray-900">Upgrade ke Premium</h3>
-            <p className="text-xs text-gray-500 mt-1">
-              Dapatkan akses penuh tanpa batas kuota bulanan.
-            </p>
+      {/* ========================================================================= */}
+      {/* MODAL KONFIRMASI KUOTA TERPUSAT (CUSTOM CENTER DIALOG)                    */}
+      {/* ========================================================================= */}
+      {tampilModalKonfirmasiKuota && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-2xl relative text-center border border-zinc-200 animate-in fade-in zoom-in-95">
+            <button
+              type="button"
+              disabled={sedangSimpanKuotaGlobal}
+              onClick={() => setTampilModalKonfirmasiKuota(false)}
+              className="absolute right-3.5 top-3.5 text-zinc-400 hover:text-zinc-700 p-1 rounded-md transition cursor-pointer"
+            >
+              <X className="size-4" />
+            </button>
 
-            <div className="my-5 p-4 rounded-xl bg-gray-50 border border-gray-200 space-y-2 text-xs">
-              <div className="flex justify-between font-bold text-gray-900 pb-2 border-b border-gray-200">
-                <span>Paket Bulanan</span>
-                <span>Rp 39.000</span>
-              </div>
-              <p className="text-gray-600 pt-1">• Pembuatan klip tanpa batas kuota</p>
-              <p className="text-gray-600">• Hasil video bersih tanpa watermark</p>
-              <p className="text-gray-600">• Fitur Auto Subtitle & Terjemahan</p>
+            <div className="mx-auto size-11 rounded-xl bg-emerald-50 text-[#004D3E] flex items-center justify-center mb-3">
+              <SlidersHorizontal className="size-5" />
             </div>
 
-            <div className="flex gap-2.5">
+            <h3 className="font-heading text-base font-bold text-zinc-900">
+              Konfirmasi Kuota Terpusat
+            </h3>
+            <p className="text-xs text-zinc-500 mt-1">
+              Terapkan batas kuota baru ke <strong className="text-[#004D3E]">seluruh pengguna Free</strong>?
+            </p>
+
+            <div className="bg-zinc-50 border border-zinc-200 rounded-lg p-3 my-4 flex items-center justify-between text-left">
+              <div>
+                <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Kuota Baru Free Tier</p>
+                <p className="text-[11px] text-zinc-600 mt-0.5">Berlaku untuk semua akun Free</p>
+              </div>
+              <span className="bg-[#004D3E] text-white px-2.5 py-1 rounded-md font-bold font-mono text-sm">
+                {Math.max(0, parseInt(kuotaGlobalFree) || 0)} klip
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setShowUpgradeModal(false)}
-                className="flex-1 py-2.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-semibold cursor-pointer"
+                disabled={sedangSimpanKuotaGlobal}
+                onClick={() => setTampilModalKonfirmasiKuota(false)}
+                className="w-1/2 py-2 rounded-lg border border-zinc-200 hover:bg-zinc-50 text-zinc-700 font-semibold text-xs transition cursor-pointer disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="button"
-                onClick={handleSimulateUpgrade}
-                disabled={upgrading}
-                className="flex-1 py-2.5 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold cursor-pointer"
+                disabled={sedangSimpanKuotaGlobal}
+                onClick={eksekusiTerapkanKuotaGlobal}
+                className="w-1/2 py-2 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white font-semibold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50"
               >
-                {upgrading ? 'Memproses...' : 'Bayar Sekarang'}
+                {sedangSimpanKuotaGlobal ? (
+                  <>
+                    <Loader2 className="size-3.5 animate-spin" />
+                    <span>Menyimpan...</span>
+                  </>
+                ) : (
+                  <span>Terapkan</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL UPGRADE PREMIUM (MIDTRANS PAYMENT SIMULATION)                       */}
+      {/* ========================================================================= */}
+      {tampilModalUpgrade && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-2xl border border-zinc-200 relative animate-in fade-in zoom-in-95">
+            <button
+              type="button"
+              disabled={sedangUpgrade}
+              onClick={() => setTampilModalUpgrade(false)}
+              className="absolute right-3.5 top-3.5 text-zinc-400 hover:text-zinc-700 p-1 rounded-md transition cursor-pointer"
+            >
+              <X className="size-4" />
+            </button>
+
+            <div className="size-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center mb-3">
+              <Sparkles className="size-5" />
+            </div>
+
+            <h3 className="font-heading text-base font-bold text-zinc-900">Upgrade ke SmartCut Premium</h3>
+            <p className="text-xs text-zinc-500 mt-1">
+              Dapatkan akses pembuatan klip video tanpa batas dan fitur pro.
+            </p>
+
+            <div className="my-4 p-3.5 rounded-lg bg-zinc-50 border border-zinc-200/80 space-y-2 text-xs">
+              <div className="flex justify-between font-bold text-zinc-900 pb-2 border-b border-zinc-200">
+                <span>Paket Berlangganan</span>
+                <span className="text-[#004D3E]">Rp {(pengaturanSistem?.premium_price_idr || 39000).toLocaleString("id-ID")} / bln</span>
+              </div>
+              <p className="text-zinc-600 flex items-center gap-1.5 pt-1">
+                <CheckCircle2 className="size-3.5 text-emerald-600 shrink-0" />
+                <span>Pembuatan klip tanpa batasan kuota</span>
+              </p>
+              <p className="text-zinc-600 flex items-center gap-1.5">
+                <CheckCircle2 className="size-3.5 text-emerald-600 shrink-0" />
+                <span>Hasil video Full HD jernih tanpa watermark</span>
+              </p>
+              <p className="text-zinc-600 flex items-center gap-1.5">
+                <CheckCircle2 className="size-3.5 text-emerald-600 shrink-0" />
+                <span>Auto Subtitle & Terjemahan multi-bahasa</span>
+              </p>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setTampilModalUpgrade(false)}
+                className="flex-1 py-2 rounded-lg border border-zinc-200 hover:bg-zinc-50 text-zinc-700 text-xs font-semibold cursor-pointer"
+              >
+                Nanti Dulu
+              </button>
+              <button
+                type="button"
+                onClick={prosesUpgradePremium}
+                disabled={sedangUpgrade}
+                className="flex-1 py-2 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold cursor-pointer shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                {sedangUpgrade ? (
+                  <>
+                    <Loader2 className="size-3.5 animate-spin" />
+                    <span>Memproses...</span>
+                  </>
+                ) : (
+                  <span>Bayar Sekarang</span>
+                )}
               </button>
             </div>
           </div>
