@@ -1,5 +1,4 @@
 import json
-import asyncio
 import unittest
 from main import (
     app,
@@ -20,6 +19,7 @@ from main import (
     ambil_daftar_klip_admin,
     ambil_pengaturan_sistem,
     perbarui_pengaturan_sistem,
+    hitung_signature_midtrans,
 )
 
 
@@ -59,12 +59,26 @@ async def panggil_endpoint_uji(metode: str, jalur: str, muatan_body: dict = None
     return kode_status, json.loads(isi_respon.decode("utf-8") or "{}")
 
 
+def jalankan_korutin(korutin):
+    try:
+        while True:
+            korutin.send(None)
+    except StopIteration as selesai:
+        return selesai.value
+    finally:
+        korutin.close()
+
+
 class PengujianUnitSmartCut(unittest.TestCase):
+    SANDI_HASH_UJI = None
+
     def setUp(self):
+        if PengujianUnitSmartCut.SANDI_HASH_UJI is None:
+            PengujianUnitSmartCut.SANDI_HASH_UJI = enkripsi_sandi("password123")
+        sandi_hash = PengujianUnitSmartCut.SANDI_HASH_UJI
         koneksi = buka_koneksi_db()
         kursor = koneksi.cursor()
         kursor.execute("DELETE FROM users WHERE email IN ('user_biasa_uji@itk.ac.id', 'user_banned_uji@itk.ac.id')")
-        sandi_hash = enkripsi_sandi("password123")
         kursor.execute(
             """
             INSERT INTO users (nama, email, password_hash, role, account_status, is_active, sisa_kuota)
@@ -149,7 +163,7 @@ class PengujianUnitSmartCut(unittest.TestCase):
         self.assertIsNone(galat)
         self.assertEqual(data_admin["role"], "admin")
 
-        kode_status, respon_stats = asyncio.run(
+        kode_status, respon_stats = jalankan_korutin(
             panggil_endpoint_uji("GET", "/api/admin/stats", token_jwt=token_admin)
         )
         self.assertEqual(kode_status, 200)
@@ -167,14 +181,14 @@ class PengujianUnitSmartCut(unittest.TestCase):
         self.assertIsNone(data_admin)
         self.assertEqual(galat[0], 403)
 
-        kode_status, respon_tolak = asyncio.run(
+        kode_status, respon_tolak = jalankan_korutin(
             panggil_endpoint_uji("GET", "/api/admin/stats", token_jwt=token_biasa)
         )
         self.assertEqual(kode_status, 403)
         self.assertIn("Akses ditolak", respon_tolak["detail"])
 
     def test_login_user_dinonaktifkan_ditolak(self):
-        kode_status, respon_login = asyncio.run(
+        kode_status, respon_login = jalankan_korutin(
             panggil_endpoint_uji(
                 "POST",
                 "/api/auth/login",
@@ -212,7 +226,7 @@ class PengujianUnitSmartCut(unittest.TestCase):
             status_akun="Premium",
             peran_pengguna="admin",
         )
-        kode_status, respon_tx = asyncio.run(
+        kode_status, respon_tx = jalankan_korutin(
             panggil_endpoint_uji("GET", "/api/admin/transactions", token_jwt=token_admin)
         )
         self.assertEqual(kode_status, 200)
@@ -228,7 +242,7 @@ class PengujianUnitSmartCut(unittest.TestCase):
             status_akun="Premium",
             peran_pengguna="admin",
         )
-        kode_status, respon_klip = asyncio.run(
+        kode_status, respon_klip = jalankan_korutin(
             panggil_endpoint_uji("GET", "/api/admin/clips", token_jwt=token_admin)
         )
         self.assertEqual(kode_status, 200)
@@ -244,14 +258,14 @@ class PengujianUnitSmartCut(unittest.TestCase):
             status_akun="Premium",
             peran_pengguna="admin",
         )
-        kode_status, cfg = asyncio.run(
+        kode_status, cfg = jalankan_korutin(
             panggil_endpoint_uji("GET", "/api/admin/config/settings", token_jwt=token_admin)
         )
         self.assertEqual(kode_status, 200)
         self.assertIn("premium_price_idr", cfg)
         self.assertIn("free_quota_limit", cfg)
 
-        kode_update, res_update = asyncio.run(
+        kode_update, res_update = jalankan_korutin(
             panggil_endpoint_uji(
                 "POST",
                 "/api/admin/config/settings",
@@ -264,6 +278,71 @@ class PengujianUnitSmartCut(unittest.TestCase):
 
         # Kembalikan pengaturan semula
         perbarui_pengaturan_sistem(premium_price=39000, free_quota=2)
+
+    def test_integrasi_midtrans_snap_dan_webhook(self):
+        token_biasa = buat_token_sesi(
+            id_pengguna=self.id_user_biasa,
+            email_pengguna="user_biasa_uji@itk.ac.id",
+            status_akun="Free",
+            peran_pengguna="user",
+        )
+        # 1. Buat Snap Token Midtrans Sandbox (status awal: pending)
+        kode_snap, res_snap = jalankan_korutin(
+            panggil_endpoint_uji(
+                "POST",
+                "/api/transactions/create-snap",
+                muatan_body={"payment_type": "QRIS"},
+                token_jwt=token_biasa,
+            )
+        )
+        self.assertEqual(kode_snap, 200)
+        self.assertIn("snap_token", res_snap)
+        self.assertIn("order_id", res_snap)
+        self.assertEqual(res_snap["payment_status"], "pending")
+
+        order_id = res_snap["order_id"]
+        nominal_str = f"{int(res_snap['amount'])}.00"
+        sig_valid = hitung_signature_midtrans(order_id, "200", nominal_str)
+
+        # 2. Uji webhook dengan signature palsu (harus ditolak 403)
+        kode_wh_gagal, _ = jalankan_korutin(
+            panggil_endpoint_uji(
+                "POST",
+                "/api/transactions/midtrans-webhook",
+                muatan_body={
+                    "order_id": order_id,
+                    "transaction_status": "settlement",
+                    "status_code": "200",
+                    "signature_key": "signature_palsu_tidak_valid",
+                },
+            )
+        )
+        self.assertEqual(kode_wh_gagal, 403)
+
+        # 3. Uji webhook dengan signature SHA-512 valid (harus 200 & upgrade ke Premium)
+        kode_wh_sukses, res_wh = jalankan_korutin(
+            panggil_endpoint_uji(
+                "POST",
+                "/api/transactions/midtrans-webhook",
+                muatan_body={
+                    "order_id": order_id,
+                    "transaction_status": "settlement",
+                    "payment_type": "QRIS (Midtrans Sandbox)",
+                    "status_code": "200",
+                    "signature_key": sig_valid,
+                },
+            )
+        )
+        self.assertEqual(kode_wh_sukses, 200)
+        self.assertEqual(res_wh["payment_status"], "success")
+        self.assertEqual(res_wh["user"]["account_status"], "Premium")
+        self.assertEqual(res_wh["user"]["sisa_kuota"], 999)
+
+        # Bersihkan transaksi uji
+        koneksi = buka_koneksi_db()
+        koneksi.execute("DELETE FROM transactions WHERE order_id = ?", (order_id,))
+        koneksi.commit()
+        koneksi.close()
 
 
 if __name__ == "__main__":

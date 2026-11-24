@@ -130,15 +130,38 @@ export default function App() {
   const [sedangSimpanKuotaGlobal, setSedangSimpanKuotaGlobal] = useState(false);
   const [tampilModalKonfirmasiKuota, setTampilModalKonfirmasiKuota] = useState(false);
 
+  // State Midtrans Snap Sandbox
+  const [dataSnapMidtrans, setDataSnapMidtrans] = useState(null);
+  const [metodeBayarSnap, setMetodeBayarSnap] = useState('QRIS');
+
   const tampilkanNotifikasi = (teks) => {
     setNotifikasiSingkat(teks);
     setTimeout(() => setNotifikasiSingkat(''), 3500);
+  };
+
+  const muatKonfigurasiPembayaran = async () => {
+    try {
+      const res = await fetch(`${ALAMAT_SERVER}/api/payment/config`);
+      if (res.ok) {
+        const data = await res.json();
+        setPengaturanSistem((prev) => ({
+          ...prev,
+          premium_price_idr: data.premium_price_idr || prev.premium_price_idr,
+          free_quota_limit: data.free_quota_limit ?? prev.free_quota_limit,
+          client_key: data.client_key,
+          mode: data.mode,
+        }));
+      }
+    } catch (e) {
+      console.error(e);
+    }
   };
 
   useEffect(() => {
     if (tokenSesi) {
       muatProfilPengguna();
       muatRiwayatKlip();
+      muatKonfigurasiPembayaran();
     }
   }, [tokenSesi]);
 
@@ -593,21 +616,84 @@ export default function App() {
     }
   };
 
-  const prosesUpgradePremium = async () => {
+  const selesaikanVerifikasiMidtrans = async (orderId, statusTx = 'settlement', tipeBayar = 'QRIS (Midtrans Sandbox)') => {
     setSedangUpgrade(true);
     try {
-      const respon = await fetch(`${ALAMAT_SERVER}/api/transactions/simulate-upgrade`, {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/transactions/verify-payment`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${tokenSesi}` },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenSesi}`,
+        },
+        body: JSON.stringify({
+          order_id: orderId,
+          transaction_status: statusTx,
+          payment_type: tipeBayar,
+        }),
       });
       const hasil = await respon.json();
       if (respon.ok) {
+        setDataSnapMidtrans(null);
         setTampilModalUpgrade(false);
         muatProfilPengguna();
-        tampilkanNotifikasi(`Akun berhasil di-upgrade ke Premium (${hasil.order_id})`);
+        if (dataPengguna?.role === 'admin') {
+          muatTransaksiAdmin(filterStatusTransaksi);
+          muatStatistikAdmin();
+        }
+        if (hasil.payment_status === 'success') {
+          tampilkanNotifikasi(`Pembayaran Midtrans berhasil! Akun aktif Premium (${hasil.order_id})`);
+        } else {
+          tampilkanNotifikasi(`Transaksi tercatat dengan status: ${hasil.payment_status} (${hasil.order_id})`);
+        }
+      } else {
+        tampilkanNotifikasi(hasil.detail || 'Gagal memverifikasi pembayaran Midtrans');
       }
     } catch (galat) {
       console.error(galat);
+      tampilkanNotifikasi('Gagal menghubungi server pembayaran');
+    } finally {
+      setSedangUpgrade(false);
+    }
+  };
+
+  const prosesUpgradePremium = async () => {
+    setSedangUpgrade(true);
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/transactions/create-snap`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenSesi}`,
+        },
+        body: JSON.stringify({ payment_type: metodeBayarSnap }),
+      });
+      const hasil = await respon.json();
+      if (respon.ok) {
+        if (hasil.mode === 'live_sandbox' && window.snap && typeof window.snap.pay === 'function') {
+          setTampilModalUpgrade(false);
+          window.snap.pay(hasil.snap_token, {
+            onSuccess: (resSnap) => {
+              selesaikanVerifikasiMidtrans(hasil.order_id, 'settlement', resSnap?.payment_type || hasil.payment_type);
+            },
+            onPending: (resSnap) => {
+              selesaikanVerifikasiMidtrans(hasil.order_id, 'pending', resSnap?.payment_type || hasil.payment_type);
+            },
+            onError: () => {
+              selesaikanVerifikasiMidtrans(hasil.order_id, 'failed', hasil.payment_type);
+            },
+            onClose: () => {
+              tampilkanNotifikasi(`Transaksi ${hasil.order_id} menunggu pembayaran (Pending)`);
+            },
+          });
+        } else {
+          setDataSnapMidtrans(hasil);
+        }
+      } else {
+        tampilkanNotifikasi(hasil.detail || 'Gagal membuat token Midtrans Snap');
+      }
+    } catch (galat) {
+      console.error(galat);
+      tampilkanNotifikasi('Gagal menghubungi gateway pembayaran');
     } finally {
       setSedangUpgrade(false);
     }
@@ -2341,72 +2427,262 @@ export default function App() {
       )}
 
       {/* ========================================================================= */}
-      {/* MODAL UPGRADE PREMIUM (MIDTRANS PAYMENT SIMULATION)                       */}
+      {/* MODAL UPGRADE PREMIUM (MIDTRANS SNAP SANDBOX GATEWAY)                     */}
       {/* ========================================================================= */}
       {tampilModalUpgrade && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-2xl border border-zinc-200 relative animate-in fade-in zoom-in-95">
+          <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-2xl border border-zinc-200 relative animate-in fade-in zoom-in-95">
             <button
               type="button"
               disabled={sedangUpgrade}
-              onClick={() => setTampilModalUpgrade(false)}
+              onClick={() => {
+                setDataSnapMidtrans(null);
+                setTampilModalUpgrade(false);
+              }}
               className="absolute right-3.5 top-3.5 text-zinc-400 hover:text-zinc-700 p-1 rounded-md transition cursor-pointer"
             >
               <X className="size-4" />
             </button>
 
-            <div className="size-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center mb-3">
-              <Sparkles className="size-5" />
-            </div>
+            {!dataSnapMidtrans ? (
+              <>
+                <div className="flex items-center gap-2.5 mb-3">
+                  <div className="size-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                    <Sparkles className="size-5" />
+                  </div>
+                  <div>
+                    <span className="inline-block px-2 py-0.5 rounded bg-emerald-50 text-[#004D3E] text-[10px] font-bold uppercase tracking-wider">
+                      Midtrans Snap Sandbox
+                    </span>
+                    <h3 className="font-heading text-base font-bold text-zinc-900">
+                      Upgrade ke SmartCut Premium
+                    </h3>
+                  </div>
+                </div>
 
-            <h3 className="font-heading text-base font-bold text-zinc-900">Upgrade ke SmartCut Premium</h3>
-            <p className="text-xs text-zinc-500 mt-1">
-              Dapatkan akses pembuatan klip video tanpa batas dan fitur pro.
-            </p>
+                <p className="text-xs text-zinc-500">
+                  Dapatkan akses pembuatan klip video tanpa batas dan fitur pro melalui gateway pembayaran Midtrans.
+                </p>
 
-            <div className="my-4 p-3.5 rounded-lg bg-zinc-50 border border-zinc-200/80 space-y-2 text-xs">
-              <div className="flex justify-between font-bold text-zinc-900 pb-2 border-b border-zinc-200">
-                <span>Paket Berlangganan</span>
-                <span className="text-[#004D3E]">Rp {(pengaturanSistem?.premium_price_idr || 39000).toLocaleString("id-ID")} / bln</span>
-              </div>
-              <p className="text-zinc-600 flex items-center gap-1.5 pt-1">
-                <CheckCircle2 className="size-3.5 text-emerald-600 shrink-0" />
-                <span>Pembuatan klip tanpa batasan kuota</span>
-              </p>
-              <p className="text-zinc-600 flex items-center gap-1.5">
-                <CheckCircle2 className="size-3.5 text-emerald-600 shrink-0" />
-                <span>Hasil video Full HD jernih tanpa watermark</span>
-              </p>
-              <p className="text-zinc-600 flex items-center gap-1.5">
-                <CheckCircle2 className="size-3.5 text-emerald-600 shrink-0" />
-                <span>Auto Subtitle & Terjemahan multi-bahasa</span>
-              </p>
-            </div>
+                <div className="my-4 p-3.5 rounded-lg bg-zinc-50 border border-zinc-200/80 space-y-2 text-xs">
+                  <div className="flex justify-between font-bold text-zinc-900 pb-2 border-b border-zinc-200">
+                    <span>Paket Berlangganan (1 Bulan)</span>
+                    <span className="text-[#004D3E]">
+                      Rp {(pengaturanSistem?.premium_price_idr || 39000).toLocaleString("id-ID")} / bln
+                    </span>
+                  </div>
+                  <p className="text-zinc-600 flex items-center gap-1.5 pt-1">
+                    <CheckCircle2 className="size-3.5 text-emerald-600 shrink-0" />
+                    <span>Pembuatan klip tanpa batasan kuota (999 klip)</span>
+                  </p>
+                  <p className="text-zinc-600 flex items-center gap-1.5">
+                    <CheckCircle2 className="size-3.5 text-emerald-600 shrink-0" />
+                    <span>Hasil video Full HD jernih tanpa watermark</span>
+                  </p>
+                  <p className="text-zinc-600 flex items-center gap-1.5">
+                    <CheckCircle2 className="size-3.5 text-emerald-600 shrink-0" />
+                    <span>Auto Subtitle & Terjemahan Bahasa Indonesia</span>
+                  </p>
+                </div>
 
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setTampilModalUpgrade(false)}
-                className="flex-1 py-2 rounded-lg border border-zinc-200 hover:bg-zinc-50 text-zinc-700 text-xs font-semibold cursor-pointer"
-              >
-                Nanti Dulu
-              </button>
-              <button
-                type="button"
-                onClick={prosesUpgradePremium}
-                disabled={sedangUpgrade}
-                className="flex-1 py-2 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold cursor-pointer shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
-              >
-                {sedangUpgrade ? (
-                  <>
-                    <Loader2 className="size-3.5 animate-spin" />
-                    <span>Memproses...</span>
-                  </>
+                <div className="mb-4">
+                  <label className="block text-[11px] font-semibold text-zinc-700 mb-1.5">
+                    Pilih Metode Pembayaran Midtrans:
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {['QRIS', 'BCA Virtual Account'].map((metode) => (
+                      <button
+                        key={metode}
+                        type="button"
+                        onClick={() => setMetodeBayarSnap(metode)}
+                        className={`px-3 py-2 rounded-lg border text-xs font-semibold text-left transition cursor-pointer flex items-center justify-between ${
+                          metodeBayarSnap === metode
+                            ? 'border-[#004D3E] bg-emerald-50/60 text-[#004D3E]'
+                            : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
+                        }`}
+                      >
+                        <span>{metode}</span>
+                        {metodeBayarSnap === metode && <CheckCircle2 className="size-3.5 text-[#004D3E]" />}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTampilModalUpgrade(false)}
+                    className="flex-1 py-2 rounded-lg border border-zinc-200 hover:bg-zinc-50 text-zinc-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Nanti Dulu
+                  </button>
+                  <button
+                    type="button"
+                    onClick={prosesUpgradePremium}
+                    disabled={sedangUpgrade}
+                    className="flex-1 py-2 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold cursor-pointer shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    {sedangUpgrade ? (
+                      <>
+                        <Loader2 className="size-3.5 animate-spin" />
+                        <span>Membuat Snap...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Wallet className="size-3.5" />
+                        <span>Lanjut ke Midtrans</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="space-y-4">
+                <div className="border-b border-zinc-200 pb-3">
+                  <div className="flex items-center justify-between">
+                    <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold uppercase">
+                      Midtrans Snap Sandbox
+                    </span>
+                    <span className="font-mono text-[11px] text-zinc-500">{dataSnapMidtrans.order_id}</span>
+                  </div>
+                  <div className="mt-2 flex items-baseline justify-between">
+                    <span className="text-xs text-zinc-500">Total Tagihan</span>
+                    <span className="font-heading text-lg font-bold text-[#004D3E]">
+                      Rp {(dataSnapMidtrans.amount || 39000).toLocaleString("id-ID")}
+                    </span>
+                  </div>
+                  <p className="font-mono text-[10px] text-zinc-400 mt-0.5 truncate">
+                    Snap Token: {dataSnapMidtrans.snap_token}
+                  </p>
+                </div>
+
+                <div className="flex rounded-lg bg-zinc-100 p-1 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setMetodeBayarSnap('QRIS')}
+                    className={`flex-1 py-1.5 rounded-md transition cursor-pointer ${
+                      metodeBayarSnap === 'QRIS' ? 'bg-white text-zinc-900 shadow-2xs' : 'text-zinc-600'
+                    }`}
+                  >
+                    QRIS (GoPay / ShopeePay)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMetodeBayarSnap('BCA Virtual Account')}
+                    className={`flex-1 py-1.5 rounded-md transition cursor-pointer ${
+                      metodeBayarSnap !== 'QRIS' ? 'bg-white text-zinc-900 shadow-2xs' : 'text-zinc-600'
+                    }`}
+                  >
+                    BCA Virtual Account
+                  </button>
+                </div>
+
+                {metodeBayarSnap === 'QRIS' ? (
+                  <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-center space-y-2">
+                    <p className="text-xs font-bold text-zinc-800">WEB SMARTCUT SYSTEM</p>
+                    <p className="text-[10px] text-zinc-500">NMID: ID102600814{dataSnapMidtrans.order_id}</p>
+                    <div className="mx-auto size-36 bg-white p-2.5 rounded-lg border border-zinc-200 flex items-center justify-center">
+                      <svg viewBox="0 0 100 100" className="w-full h-full fill-zinc-900">
+                        <rect x="5" y="5" width="25" height="25" />
+                        <rect x="10" y="10" width="15" height="15" fill="white" />
+                        <rect x="14" y="14" width="7" height="7" />
+                        <rect x="70" y="5" width="25" height="25" />
+                        <rect x="75" y="10" width="15" height="15" fill="white" />
+                        <rect x="79" y="14" width="7" height="7" />
+                        <rect x="5" y="70" width="25" height="25" />
+                        <rect x="10" y="75" width="15" height="15" fill="white" />
+                        <rect x="14" y="79" width="7" height="7" />
+                        <rect x="38" y="10" width="8" height="8" />
+                        <rect x="52" y="18" width="10" height="8" />
+                        <rect x="36" y="34" width="12" height="12" />
+                        <rect x="54" y="38" width="8" height="16" />
+                        <rect x="12" y="42" width="16" height="8" />
+                        <rect x="40" y="56" width="14" height="8" />
+                        <rect x="70" y="44" width="20" height="8" />
+                        <rect x="66" y="64" width="12" height="12" />
+                        <rect x="82" y="76" width="12" height="16" />
+                        <rect x="42" y="74" width="16" height="16" />
+                      </svg>
+                    </div>
+                    <p className="text-[11px] text-zinc-500">
+                      Pindai kode QRIS di atas melalui simulator Midtrans Sandbox atau tekan tombol konfirmasi di bawah.
+                    </p>
+                  </div>
                 ) : (
-                  <span>Bayar Sekarang</span>
+                  <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-zinc-500">Bank Tujuan</span>
+                      <span className="font-bold text-zinc-900">BCA Virtual Account (Sandbox)</span>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-zinc-200 flex items-center justify-between">
+                      <div>
+                        <span className="text-[10px] text-zinc-400 block">Nomor Virtual Account</span>
+                        <span className="font-mono text-sm font-bold text-zinc-900 tracking-wider">
+                          {dataSnapMidtrans.va_number}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(dataSnapMidtrans.va_number);
+                          tampilkanNotifikasi('Nomor Virtual Account disalin');
+                        }}
+                        className="px-2 py-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="size-3" />
+                        <span>Salin</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-zinc-500">
+                      Gunakan nomor VA di atas pada Midtrans BCA VA Simulator atau selesaikan simulasi pembayaran di bawah.
+                    </p>
+                  </div>
                 )}
-              </button>
-            </div>
+
+                <div className="flex flex-col gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={sedangUpgrade}
+                    onClick={() =>
+                      selesaikanVerifikasiMidtrans(
+                        dataSnapMidtrans.order_id,
+                        'settlement',
+                        `${metodeBayarSnap} (Midtrans Sandbox)`
+                      )
+                    }
+                    className="w-full py-2.5 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold cursor-pointer shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    {sedangUpgrade ? (
+                      <>
+                        <Loader2 className="size-3.5 animate-spin" />
+                        <span>Memverifikasi Settlement...</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="size-4" />
+                        <span>Simulasikan Pembayaran Sukses (Settlement)</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={sedangUpgrade}
+                    onClick={() => {
+                      tampilkanNotifikasi(`Transaksi ${dataSnapMidtrans.order_id} disimpan dengan status Pending`);
+                      setDataSnapMidtrans(null);
+                      setTampilModalUpgrade(false);
+                      if (dataPengguna?.role === 'admin') {
+                        muatTransaksiAdmin(filterStatusTransaksi);
+                      }
+                    }}
+                    className="w-full py-2 rounded-lg border border-zinc-200 hover:bg-zinc-50 text-zinc-600 text-xs font-medium cursor-pointer"
+                  >
+                    Biarkan Status Menunggu (Pending)
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

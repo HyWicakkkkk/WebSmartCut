@@ -4,8 +4,8 @@
 **Target Milestone:** Progress UTS / Milestone 85%  
 **Framework Pengujian:** Python `unittest` standard test runner  
 **Lokasi Berkas Pengujian:** `backend/test_unit.py`  
-**Hasil Keseluruhan:** 12 Kasus Uji (100% LULUS / PASS, 0 Galat, 0 Gagal)  
-**Waktu Eksekusi:** 15.437 detik  
+**Hasil Keseluruhan:** 13 Kasus Uji (100% LULUS / PASS, 0 Galat, 0 Gagal)  
+**Waktu Eksekusi:** 11.646 detik  
 
 ---
 
@@ -25,6 +25,7 @@
 | 10 | `test_transaksi_admin_midtrans_dan_filter` | `GET /api/admin/transactions`, `ambil_daftar_transaksi_admin()` | UC-06, UC-13 | LULUS |
 | 11 | `test_audit_klip_admin` | `GET /api/admin/clips`, `ambil_daftar_klip_admin()` | UC-14 | LULUS |
 | 12 | `test_pengaturan_sistem_harga_dan_kuota` | `GET/POST /api/admin/config/settings`, `perbarui_pengaturan_sistem()` | UC-16, UC-17 | LULUS |
+| 13 | `test_integrasi_midtrans_snap_dan_webhook` | `POST /api/transactions/create-snap`, `POST /api/transactions/midtrans-webhook` | UC-06, UC-13, UC-16 | LULUS |
 
 ---
 
@@ -104,6 +105,15 @@
 - **Masukan Uji:** Request `GET /api/admin/config/settings` dan update harga paket langganan ke Rp 45.000 melalui `POST /api/admin/config/settings`.
 - **Kondisi Ekspektasi:** Konfigurasi tersimpan di tabel `system_configs` dan terefleksi pada data pembacaan berikutnya.
 - **Hasil Aktual:** HTTP 200 OK, nilai `premium_price_idr` terbarui secara dinamis. Status: **LULUS**.
+
+### UT-13: `test_integrasi_midtrans_snap_dan_webhook`
+- **Tujuan:** Menguji alur lengkap integrasi Midtrans Snap Sandbox (UC-06), mulai dari pembuatan Snap Token (`pending`), penolakan signature webhook palsu (`403 Forbidden`), hingga verifikasi SHA-512 signature valid (`settlement` -> `success`) yang menaikkan akun pengguna ke `Premium`.
+- **Masukan Uji:**
+  1. `POST /api/transactions/create-snap` dengan metode `QRIS`.
+  2. `POST /api/transactions/midtrans-webhook` dengan `signature_key` tidak valid.
+  3. `POST /api/transactions/midtrans-webhook` dengan `signature_key = SHA512(order_id + status_code + gross_amount + ServerKey)`.
+- **Kondisi Ekspektasi:** Token Snap berhasil dibuat dengan status `pending`; webhook dengan signature palsu ditolak dengan HTTP 403; webhook dengan signature SHA-512 asli diterima dengan HTTP 200, status transaksi berubah menjadi `success`, dan akun pengguna otomatis naik menjadi `Premium` (kuota 999).
+- **Hasil Aktual:** Seluruh tahapan pembuatan Snap Token, validasi keamanan SHA-512, dan aktivasi akun Premium berjalan sesuai spesifikasi Midtrans. Status: **LULUS**.
 
 ---
 

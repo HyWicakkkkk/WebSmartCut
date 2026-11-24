@@ -25,8 +25,30 @@ os.makedirs(FOLDER_SEMENTARA, exist_ok=True)
 
 PATH_FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 
+
+def muat_berkas_env():
+    jalur_env = os.path.join(FOLDER_UTAMA, ".env")
+    if os.path.exists(jalur_env):
+        with open(jalur_env, "r", encoding="utf-8") as berkas:
+            for baris in berkas:
+                teks = baris.strip()
+                if not teks or teks.startswith("#") or "=" not in teks:
+                    continue
+                kunci, nilai = teks.split("=", 1)
+                kunci_bersih = kunci.strip()
+                nilai_bersih = nilai.strip().strip('"').strip("'")
+                if kunci_bersih and kunci_bersih not in os.environ:
+                    os.environ[kunci_bersih] = nilai_bersih
+
+
+muat_berkas_env()
+
 KUNCI_RAHASIA_JWT = os.getenv("JWT_SECRET_KEY", "smartcut-kunci-rahasia-11241062")
 DURASI_SESI_JAM = 24
+
+MIDTRANS_SERVER_KEY = os.getenv("MIDTRANS_SERVER_KEY", "SB-Mid-server-SmartCutSandbox2026")
+MIDTRANS_CLIENT_KEY = os.getenv("MIDTRANS_CLIENT_KEY", "SB-Mid-client-SmartCutSandbox2026")
+MIDTRANS_SNAP_API_URL = "https://app.sandbox.midtrans.com/snap/v1/transactions"
 
 POLA_EMAIL = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
 POLA_URL_YOUTUBE = re.compile(
@@ -1030,11 +1052,11 @@ def ambil_daftar_transaksi_admin(batas: int = 50, posisi: int = 0, filter_status
     klausa = []
     param = []
     if filter_status:
-        klausa.append("t.payment_status = ?")
+        klausa.append("LOWER(t.payment_status) = LOWER(?)")
         param.append(filter_status)
     where_str = f"WHERE {' AND '.join(klausa)}" if klausa else ""
     kueri = f"""
-        SELECT t.transaction_id, t.order_id, t.user_id, t.amount, t.payment_status,
+        SELECT t.transaction_id, t.order_id, t.user_id, t.amount, LOWER(t.payment_status) AS payment_status,
                t.snap_token, t.payment_type, t.created_at,
                u.nama AS nama_pengguna, u.email AS email_pengguna
         FROM transactions t
@@ -1048,6 +1070,162 @@ def ambil_daftar_transaksi_admin(batas: int = 50, posisi: int = 0, filter_status
     daftar = [dict(b) for b in kursor.fetchall()]
     koneksi.close()
     return daftar
+
+
+def apakah_kunci_midtrans_asli() -> bool:
+    kunci = (MIDTRANS_SERVER_KEY or "").strip()
+    return (
+        kunci.startswith("SB-Mid-server-")
+        and kunci not in ("SB-Mid-server-SmartCutSandbox2026", "SB-Mid-server-XXXXXXXXXXXXXXXXXXXX")
+        and len(kunci) > 20
+    )
+
+
+def buat_transaksi_midtrans_snap(data_pengguna: dict, metode_pembayaran: str = "QRIS"):
+    pengaturan = ambil_pengaturan_sistem()
+    nominal_tagihan = int(pengaturan.get("premium_price_idr", 39000))
+    kode_pesanan = f"SMC-{data_pengguna['user_id']}-{int(time.time())}-{uuid.uuid4().hex[:4].upper()}"
+
+    muatan_snap = {
+        "transaction_details": {
+            "order_id": kode_pesanan,
+            "gross_amount": nominal_tagihan,
+        },
+        "customer_details": {
+            "first_name": data_pengguna.get("nama", "Pengguna SmartCut"),
+            "email": data_pengguna.get("email", "user@smartcut.com"),
+        },
+        "item_details": [
+            {
+                "id": "SMARTCUT-PRO-1M",
+                "price": nominal_tagihan,
+                "quantity": 1,
+                "name": "Langganan SmartCut Premium (1 Bulan)",
+            }
+        ],
+    }
+
+    token_snap = f"snap-sb-{uuid.uuid4().hex[:16]}"
+    redirect_url = f"https://app.sandbox.midtrans.com/snap/v2/vtweb/{token_snap}"
+    mode_integrasi = "sandbox_simulator"
+
+    if apakah_kunci_midtrans_asli():
+        try:
+            kredensial_b64 = base64.b64encode(f"{MIDTRANS_SERVER_KEY}:".encode("utf-8")).decode("utf-8")
+            permintaan = urllib.request.Request(
+                MIDTRANS_SNAP_API_URL,
+                data=json.dumps(muatan_snap).encode("utf-8"),
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "Authorization": f"Basic {kredensial_b64}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(permintaan, timeout=8) as respon_http:
+                data_balasan = json.loads(respon_http.read().decode("utf-8"))
+                if data_balasan.get("token"):
+                    token_snap = data_balasan["token"]
+                    redirect_url = data_balasan.get("redirect_url", redirect_url)
+                    mode_integrasi = "live_sandbox"
+        except Exception:
+            mode_integrasi = "sandbox_simulator"
+
+    label_metode = "QRIS (Midtrans Sandbox)" if metode_pembayaran.upper() == "QRIS" else f"{metode_pembayaran} (Midtrans Sandbox)"
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    kursor.execute(
+        """
+        INSERT INTO transactions (order_id, user_id, amount, payment_status, snap_token, payment_type)
+        VALUES (?, ?, ?, 'pending', ?, ?)
+        """,
+        (kode_pesanan, data_pengguna["user_id"], nominal_tagihan, token_snap, label_metode),
+    )
+    id_transaksi = kursor.lastrowid
+    koneksi.commit()
+    koneksi.close()
+
+    nomor_va_simulasi = f"8808{str(data_pengguna['user_id']).zfill(4)}{int(time.time()) % 1000000:06d}"
+    return {
+        "transaction_id": id_transaksi,
+        "order_id": kode_pesanan,
+        "snap_token": token_snap,
+        "redirect_url": redirect_url,
+        "amount": nominal_tagihan,
+        "payment_status": "pending",
+        "payment_type": label_metode,
+        "mode": mode_integrasi,
+        "client_key": MIDTRANS_CLIENT_KEY,
+        "va_number": nomor_va_simulasi,
+        "qr_code_payload": f"00020101021226590014ID.CO.MIDTRANS.WWW011893600814{kode_pesanan}520458125303360540{nominal_tagihan}5802ID5912WEB SMARTCUT6010BALIKPAPAN6304A1B2",
+    }
+
+
+def hitung_signature_midtrans(order_id: str, status_code: str, gross_amount: str) -> str:
+    bahan = f"{order_id}{status_code}{gross_amount}{MIDTRANS_SERVER_KEY}"
+    return hashlib.sha512(bahan.encode("utf-8")).hexdigest()
+
+
+def selesaikan_pembayaran_midtrans(
+    order_id: str,
+    transaction_status: str = "settlement",
+    payment_type: str = "QRIS (Midtrans Sandbox)",
+    status_code: str = "200",
+    signature_key: str = None,
+):
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    kursor.execute("SELECT * FROM transactions WHERE order_id = ?", (order_id,))
+    baris_tx = kursor.fetchone()
+    if not baris_tx:
+        koneksi.close()
+        return None, (404, {"detail": "Order ID transaksi tidak ditemukan"})
+
+    data_tx = dict(baris_tx)
+    gross_str = f"{int(float(data_tx['amount']))}.00"
+    signature_valid = hitung_signature_midtrans(order_id, str(status_code), gross_str)
+
+    if signature_key and signature_key != signature_valid:
+        koneksi.close()
+        return None, (403, {"detail": "Signature key Midtrans tidak valid"})
+
+    st_bersih = (transaction_status or "settlement").lower()
+    if st_bersih in ("capture", "settlement", "success"):
+        status_akhir = "success"
+    elif st_bersih in ("pending",):
+        status_akhir = "pending"
+    else:
+        status_akhir = "failed"
+
+    metode_akhir = payment_type or data_tx.get("payment_type") or "QRIS (Midtrans Sandbox)"
+    kursor.execute(
+        "UPDATE transactions SET payment_status = ?, payment_type = ? WHERE order_id = ?",
+        (status_akhir, metode_akhir, order_id),
+    )
+
+    if status_akhir == "success":
+        kursor.execute(
+            "UPDATE users SET account_status = 'Premium', sisa_kuota = 999, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?",
+            (data_tx["user_id"],),
+        )
+
+    koneksi.commit()
+    kursor.execute("SELECT * FROM users WHERE user_id = ?", (data_tx["user_id"],))
+    baris_user = kursor.fetchone()
+    pengguna_terbaru = dict(baris_user) if baris_user else {}
+    if "password_hash" in pengguna_terbaru:
+        del pengguna_terbaru["password_hash"]
+    koneksi.close()
+
+    return {
+        "message": "Pembayaran Midtrans berhasil diverifikasi" if status_akhir == "success" else f"Status transaksi: {status_akhir}",
+        "order_id": order_id,
+        "payment_status": status_akhir,
+        "payment_type": metode_akhir,
+        "amount": int(float(data_tx["amount"])),
+        "sha512_signature_verified": signature_valid[:32] + "...",
+        "user": pengguna_terbaru,
+    }, None
 
 
 def ambil_daftar_klip_admin(batas: int = 50, posisi: int = 0, filter_status: str = ""):
@@ -1443,43 +1621,89 @@ async def app(scope, receive, send):
         await kirim_respon_json(send, 200, data_klip)
         return
 
+    if metode_http == "GET" and jalur_url == "/api/payment/config":
+        pengaturan = ambil_pengaturan_sistem()
+        await kirim_respon_json(
+            send,
+            200,
+            {
+                "client_key": MIDTRANS_CLIENT_KEY,
+                "premium_price_idr": pengaturan.get("premium_price_idr", 39000),
+                "free_quota_limit": pengaturan.get("free_quota_limit", 2),
+                "is_sandbox": True,
+                "mode": "live_sandbox" if apakah_kunci_midtrans_asli() else "sandbox_simulator",
+            },
+        )
+        return
+
+    if metode_http == "POST" and jalur_url == "/api/transactions/create-snap":
+        data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)
+        if galat_auth:
+            await kirim_respon_json(send, galat_auth[0], galat_auth[1])
+            return
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        metode_pilihan = muatan.get("payment_type", "QRIS")
+        hasil_snap = buat_transaksi_midtrans_snap(data_pengguna, metode_pembayaran=metode_pilihan)
+        await kirim_respon_json(send, 200, hasil_snap)
+        return
+
+    if metode_http == "POST" and jalur_url == "/api/transactions/verify-payment":
+        data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)
+        if galat_auth:
+            await kirim_respon_json(send, galat_auth[0], galat_auth[1])
+            return
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        kode_pesanan = (muatan.get("order_id") or "").strip()
+        if not kode_pesanan:
+            await kirim_respon_json(send, 400, {"detail": "order_id wajib diisi"})
+            return
+        status_tx = muatan.get("transaction_status", "settlement")
+        tipe_bayar = muatan.get("payment_type", "QRIS (Midtrans Sandbox)")
+        hasil_verifikasi, galat_verif = selesaikan_pembayaran_midtrans(
+            order_id=kode_pesanan,
+            transaction_status=status_tx,
+            payment_type=tipe_bayar,
+        )
+        if galat_verif:
+            await kirim_respon_json(send, galat_verif[0], galat_verif[1])
+            return
+        await kirim_respon_json(send, 200, hasil_verifikasi)
+        return
+
+    if metode_http == "POST" and jalur_url == "/api/transactions/midtrans-webhook":
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        kode_pesanan = (muatan.get("order_id") or "").strip()
+        if not kode_pesanan:
+            await kirim_respon_json(send, 400, {"detail": "Payload webhook tidak memiliki order_id"})
+            return
+        hasil_webhook, galat_wh = selesaikan_pembayaran_midtrans(
+            order_id=kode_pesanan,
+            transaction_status=muatan.get("transaction_status", "settlement"),
+            payment_type=muatan.get("payment_type", "QRIS (Midtrans Webhook)"),
+            status_code=str(muatan.get("status_code", "200")),
+            signature_key=muatan.get("signature_key"),
+        )
+        if galat_wh:
+            await kirim_respon_json(send, galat_wh[0], galat_wh[1])
+            return
+        await kirim_respon_json(send, 200, hasil_webhook)
+        return
+
     if metode_http == "POST" and jalur_url == "/api/transactions/simulate-upgrade":
         data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)
         if galat_auth:
             await kirim_respon_json(send, galat_auth[0], galat_auth[1])
             return
-        kode_pesanan = f"SMC-{data_pengguna['user_id']}-{uuid.uuid4().hex[:6].upper()}"
-        bahan_signature = f"{kode_pesanan}20039000.00Mid-server-SmartCutDemoKey2026"
-        kunci_signature = hashlib.sha512(bahan_signature.encode("utf-8")).hexdigest()
-
-        koneksi = buka_koneksi_db()
-        kursor = koneksi.cursor()
-        kursor.execute(
-            """
-            INSERT INTO transactions (order_id, user_id, amount, payment_status, snap_token, payment_type)
-            VALUES (?, ?, 39000, 'Success', ?, 'QRIS (Midtrans)')
-            """,
-            (kode_pesanan, data_pengguna["user_id"], f"snap-{uuid.uuid4().hex[:10]}"),
+        hasil_snap = buat_transaksi_midtrans_snap(data_pengguna, metode_pembayaran="QRIS")
+        hasil_verifikasi, _ = selesaikan_pembayaran_midtrans(
+            order_id=hasil_snap["order_id"],
+            transaction_status="settlement",
+            payment_type="QRIS (Midtrans Sandbox)",
         )
-        kursor.execute(
-            "UPDATE users SET account_status = 'Premium', sisa_kuota = 999 WHERE user_id = ?",
-            (data_pengguna["user_id"],),
-        )
-        koneksi.commit()
-        kursor.execute("SELECT * FROM users WHERE user_id = ?", (data_pengguna["user_id"],))
-        pengguna_terbaru = dict(kursor.fetchone())
-        koneksi.close()
-
-        await kirim_respon_json(
-            send,
-            200,
-            {
-                "message": "Upgrade ke Premium berhasil!",
-                "order_id": kode_pesanan,
-                "sha512_signature_verified": kunci_signature[:32] + "...",
-                "user": pengguna_terbaru,
-            },
-        )
+        await kirim_respon_json(send, 200, hasil_verifikasi)
         return
 
     if metode_http == "GET" and jalur_url == "/api/admin/stats":
