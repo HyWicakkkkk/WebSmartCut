@@ -1146,6 +1146,9 @@ def buat_transaksi_midtrans_snap(data_pengguna: dict, metode_pembayaran: str = "
     koneksi.close()
 
     nomor_va_simulasi = f"8808{str(data_pengguna['user_id']).zfill(4)}{int(time.time()) % 1000000:06d}"
+    payload_qris = f"00020101021226590014ID.CO.MIDTRANS.WWW011893600814{kode_pesanan}520458125303360540{nominal_tagihan}5802ID5912WEB SMARTCUT6010BALIKPAPAN6304A1B2"
+    qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=350x350&data={urllib.parse.quote(payload_qris)}"
+
     return {
         "transaction_id": id_transaksi,
         "order_id": kode_pesanan,
@@ -1157,7 +1160,8 @@ def buat_transaksi_midtrans_snap(data_pengguna: dict, metode_pembayaran: str = "
         "mode": mode_integrasi,
         "client_key": MIDTRANS_CLIENT_KEY,
         "va_number": nomor_va_simulasi,
-        "qr_code_payload": f"00020101021226590014ID.CO.MIDTRANS.WWW011893600814{kode_pesanan}520458125303360540{nominal_tagihan}5802ID5912WEB SMARTCUT6010BALIKPAPAN6304A1B2",
+        "qr_code_payload": payload_qris,
+        "qr_image_url": qr_image_url,
     }
 
 

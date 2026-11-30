@@ -759,6 +759,59 @@ export default function App() {
     }
   };
 
+  const unduhGambarQr = async (orderId, imageUrl, payload) => {
+    const urlTarget = imageUrl || `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(payload || '')}`;
+    try {
+      const res = await fetch(urlTarget);
+      if (res.ok) {
+        const blob = await res.blob();
+        const blobUrl = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = `QRIS-${orderId || 'SmartCut'}.png`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(blobUrl);
+        tampilkanNotifikasi('QR Code QRIS berhasil diunduh (PNG)');
+        return;
+      }
+    } catch (err) {
+      console.warn('Gagal unduh gambar dari internet, beralih ke canvas fallback:', err);
+    }
+
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 350;
+      canvas.height = 350;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 350, 350);
+
+      const svgEl = document.getElementById('qris-svg-element');
+      if (svgEl) {
+        const xml = new XMLSerializer().serializeToString(svgEl);
+        const img = new Image();
+        img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(xml)));
+        img.onload = () => {
+          ctx.drawImage(img, 25, 25, 300, 300);
+          const pngUrl = canvas.toDataURL('image/png');
+          const a = document.createElement('a');
+          a.href = pngUrl;
+          a.download = `QRIS-${orderId || 'SmartCut'}.png`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          tampilkanNotifikasi('QR Code QRIS berhasil diunduh (PNG)');
+        };
+        return;
+      }
+    } catch (e) {
+      console.error(e);
+      tampilkanNotifikasi('Gagal mengunduh gambar QR');
+    }
+  };
+
   const formatDetik = (detik) => {
     const menit = Math.floor(detik / 60);
     const sisa = Math.floor(detik % 60);
@@ -2953,11 +3006,33 @@ export default function App() {
                 </div>
 
                 {metodeBayarSnap === 'QRIS' ? (
-                  <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-center space-y-2">
-                    <p className="text-xs font-bold text-zinc-800">WEB SMARTCUT SYSTEM</p>
-                    <p className="text-[10px] text-zinc-500">NMID: ID102600814{dataSnapMidtrans.order_id}</p>
-                    <div className="mx-auto size-36 bg-white p-2.5 rounded-lg border border-zinc-200 flex items-center justify-center">
-                      <svg viewBox="0 0 100 100" className="w-full h-full fill-zinc-900">
+                  <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 space-y-3 text-center">
+                    <div>
+                      <p className="text-xs font-bold text-zinc-800">WEB SMARTCUT SYSTEM</p>
+                      <p className="text-[10px] text-zinc-500 font-mono">NMID: ID102600814{dataSnapMidtrans.order_id}</p>
+                    </div>
+
+                    <div className="mx-auto size-40 bg-white p-2 rounded-lg border border-zinc-200 flex items-center justify-center relative shadow-2xs">
+                      <img
+                        src={
+                          dataSnapMidtrans.qr_image_url ||
+                          `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(
+                            dataSnapMidtrans.qr_code_payload || dataSnapMidtrans.order_id
+                          )}`
+                        }
+                        alt={`QRIS ${dataSnapMidtrans.order_id}`}
+                        className="w-full h-full object-contain"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                          const svgFallback = document.getElementById('qris-svg-element');
+                          if (svgFallback) svgFallback.style.display = 'block';
+                        }}
+                      />
+                      <svg
+                        id="qris-svg-element"
+                        viewBox="0 0 100 100"
+                        className="w-full h-full fill-zinc-900 hidden"
+                      >
                         <rect x="5" y="5" width="25" height="25" />
                         <rect x="10" y="10" width="15" height="15" fill="white" />
                         <rect x="14" y="14" width="7" height="7" />
@@ -2979,8 +3054,91 @@ export default function App() {
                         <rect x="42" y="74" width="16" height="16" />
                       </svg>
                     </div>
-                    <p className="text-[11px] text-zinc-500">
-                      Pindai kode QRIS di atas melalui simulator Midtrans Sandbox atau tekan tombol konfirmasi di bawah.
+
+                    {/* Tombol Aksi: Salin URL QR & Download QR */}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const urlGambar =
+                            dataSnapMidtrans.qr_image_url ||
+                            `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(
+                              dataSnapMidtrans.qr_code_payload || ''
+                            )}`;
+                          navigator.clipboard?.writeText(urlGambar);
+                          tampilkanNotifikasi('URL Gambar QRIS disalin untuk simulator Midtrans');
+                        }}
+                        className="flex-1 py-1.5 px-2 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition"
+                        title="Salin URL Gambar QR Code"
+                      >
+                        <Copy className="size-3.5 text-zinc-500" />
+                        <span>Salin URL QR</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          unduhGambarQr(
+                            dataSnapMidtrans.order_id,
+                            dataSnapMidtrans.qr_image_url,
+                            dataSnapMidtrans.qr_code_payload
+                          )
+                        }
+                        className="flex-1 py-1.5 px-2 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition"
+                        title="Unduh berkas gambar QRIS (.png)"
+                      >
+                        <Download className="size-3.5 text-zinc-500" />
+                        <span>Download QR</span>
+                      </button>
+                    </div>
+
+                    {/* Kotak Input URL untuk Simulator Midtrans */}
+                    <div className="p-2.5 rounded-lg bg-white border border-zinc-200 text-left space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] text-zinc-400 block font-medium">QR Code Image URL (Simulator Midtrans)</span>
+                        <a
+                          href="https://simulator.sandbox.midtrans.com/v2/qris/index"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[10px] text-[#004D3E] hover:underline flex items-center gap-0.5"
+                          title="Buka simulator Midtrans di tab baru"
+                        >
+                          <span>Buka Simulator</span>
+                          <ExternalLink className="size-2.5" />
+                        </a>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          readOnly
+                          value={
+                            dataSnapMidtrans.qr_image_url ||
+                            `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(
+                              dataSnapMidtrans.qr_code_payload || ''
+                            )}`
+                          }
+                          className="flex-1 bg-zinc-50 border border-zinc-200 rounded px-2 py-1 text-[11px] font-mono text-zinc-600 truncate focus:outline-none select-all"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const urlGambar =
+                              dataSnapMidtrans.qr_image_url ||
+                              `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(
+                                dataSnapMidtrans.qr_code_payload || ''
+                              )}`;
+                            navigator.clipboard?.writeText(urlGambar);
+                            tampilkanNotifikasi('URL Gambar QRIS disalin');
+                          }}
+                          className="px-2 py-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <Copy className="size-3" />
+                          <span>Salin</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] text-zinc-500 text-left">
+                      Salin URL di atas lalu tempel pada input <strong className="font-semibold text-zinc-700">QR Code Image Url</strong> di simulator Midtrans, lalu tekan <strong className="font-semibold text-zinc-700">Scan QR</strong>, atau langsung selesaikan simulasi dengan tombol di bawah.
                     </p>
                   </div>
                 ) : (
