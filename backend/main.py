@@ -1149,6 +1149,37 @@ def buat_transaksi_midtrans_snap(data_pengguna: dict, metode_pembayaran: str = "
     payload_qris = f"00020101021226590014ID.CO.MIDTRANS.WWW011893600814{kode_pesanan}520458125303360540{nominal_tagihan}5802ID5912WEB SMARTCUT6010BALIKPAPAN6304A1B2"
     qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=350x350&data={urllib.parse.quote(payload_qris)}"
 
+    if apakah_kunci_midtrans_asli() and metode_pembayaran.upper() == "QRIS":
+        try:
+            kredensial_b64 = base64.b64encode(f"{MIDTRANS_SERVER_KEY}:".encode("utf-8")).decode("utf-8")
+            muatan_qris = {
+                "payment_type": "qris",
+                "transaction_details": {
+                    "order_id": kode_pesanan,
+                    "gross_amount": nominal_tagihan,
+                },
+                "qris": {"acquirer": "gopay"},
+            }
+            permintaan_qris = urllib.request.Request(
+                "https://api.sandbox.midtrans.com/v2/charge",
+                data=json.dumps(muatan_qris).encode("utf-8"),
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "Authorization": f"Basic {kredensial_b64}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(permintaan_qris, timeout=8) as respon_qris:
+                data_qris = json.loads(respon_qris.read().decode("utf-8"))
+                for aksi in data_qris.get("actions", []):
+                    if aksi.get("name") in ("generate-qr-code", "generate-qr-code-v2"):
+                        qr_image_url = aksi.get("url", qr_image_url)
+                if data_qris.get("qr_string"):
+                    payload_qris = data_qris["qr_string"]
+        except Exception:
+            pass
+
     return {
         "transaction_id": id_transaksi,
         "order_id": kode_pesanan,

@@ -3137,8 +3137,20 @@ export default function App() {
                       </div>
                     </div>
 
+                    {dataSnapMidtrans.mode === 'sandbox_simulator' && (
+                      <div className="rounded-lg bg-amber-50/80 border border-amber-200/80 p-2 text-left text-[11px] text-amber-800 space-y-1">
+                        <p className="font-semibold text-amber-900 flex items-center gap-1">
+                          <AlertCircle className="size-3.5 text-amber-600 shrink-0" />
+                          <span>Pemberitahuan Simulator Midtrans</span>
+                        </p>
+                        <p className="text-[10px] leading-relaxed text-amber-700">
+                          Situs web <code>simulator.sandbox.midtrans.com</code> hanya mengenali QR dari transaksi yang terdaftar di cloud Midtrans menggunakan Server Key Sandbox terdaftar. Jika menggunakan mode bawaan (offline), silakan gunakan tombol langsung <strong>"Simulasikan Pembayaran Sukses (Settlement)"</strong> di bawah.
+                        </p>
+                      </div>
+                    )}
+
                     <p className="text-[11px] text-zinc-500 text-left">
-                      Salin URL di atas lalu tempel pada input <strong className="font-semibold text-zinc-700">QR Code Image Url</strong> di simulator Midtrans, lalu tekan <strong className="font-semibold text-zinc-700">Scan QR</strong>, atau langsung selesaikan simulasi dengan tombol di bawah.
+                      Untuk pengujian otomatis, tekan tombol <strong className="font-semibold text-zinc-700">Simulasikan Pembayaran Sukses (Settlement)</strong> di bawah.
                     </p>
                   </div>
                 ) : (
