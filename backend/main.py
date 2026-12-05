@@ -1054,11 +1054,28 @@ def ambil_pengaturan_sistem():
 
 
 def perbarui_pengaturan_sistem(free_quota: int = None, premium_price: int = None):
+    if free_quota is not None:
+        if isinstance(free_quota, bool) or (isinstance(free_quota, float) and not free_quota.is_integer()):
+            raise ValueError("Nilai kuota harus berupa angka bulat positif.")
+        try:
+            q_bersih = int(free_quota)
+        except (TypeError, ValueError):
+            raise ValueError("Nilai kuota harus berupa angka bulat positif.")
+        if q_bersih < 0:
+            raise ValueError("Nilai kuota harus berupa angka bulat positif.")
+    if premium_price is not None:
+        if isinstance(premium_price, bool):
+            raise ValueError("Nominal harga tidak valid (minimal Rp 1.000).")
+        try:
+            p_bersih = int(premium_price)
+        except (TypeError, ValueError):
+            raise ValueError("Nominal harga tidak valid (minimal Rp 1.000).")
+        if p_bersih < 1000:
+            raise ValueError("Nominal harga tidak valid (minimal Rp 1.000).")
+
     koneksi = buka_koneksi_db()
     kursor = koneksi.cursor()
-    terdampak_user = 0
     if free_quota is not None:
-        q_bersih = max(0, int(free_quota))
         kursor.execute(
             "INSERT INTO system_configs (config_key, config_value) VALUES ('free_quota_limit', ?) "
             "ON CONFLICT(config_key) DO UPDATE SET config_value = ?, updated_at = CURRENT_TIMESTAMP",
@@ -1068,9 +1085,7 @@ def perbarui_pengaturan_sistem(free_quota: int = None, premium_price: int = None
             "UPDATE users SET sisa_kuota = ?, updated_at = CURRENT_TIMESTAMP WHERE account_status = 'Free'",
             (q_bersih,),
         )
-        terdampak_user = kursor.rowcount
     if premium_price is not None:
-        p_bersih = max(1000, int(premium_price))
         kursor.execute(
             "INSERT INTO system_configs (config_key, config_value) VALUES ('premium_price_idr', ?) "
             "ON CONFLICT(config_key) DO UPDATE SET config_value = ?, updated_at = CURRENT_TIMESTAMP",
@@ -1505,7 +1520,14 @@ def ambil_kuota_global_free():
 
 
 def atur_kuota_global_pengguna_free(kuota_baru: int):
-    kuota_bersih = max(0, int(kuota_baru))
+    if isinstance(kuota_baru, bool) or (isinstance(kuota_baru, float) and not kuota_baru.is_integer()):
+        return None, (400, {"detail": "Nilai kuota harus berupa angka bulat positif."})
+    try:
+        kuota_bersih = int(kuota_baru)
+    except (TypeError, ValueError):
+        return None, (400, {"detail": "Nilai kuota harus berupa angka bulat positif."})
+    if kuota_bersih < 0:
+        return None, (400, {"detail": "Nilai kuota harus berupa angka bulat positif."})
     koneksi = buka_koneksi_db()
     kursor = koneksi.cursor()
     kursor.execute(
@@ -1568,6 +1590,9 @@ async def app(scope, receive, send):
         email_input = (muatan.get("email") or "").lower().strip()
         sandi_input = muatan.get("password") or ""
 
+        if not nama_input:
+            await kirim_respon_json(send, 400, {"detail": "Nama lengkap wajib diisi."})
+            return
         if not POLA_EMAIL.match(email_input):
             await kirim_respon_json(send, 400, {"detail": "Format email tidak valid."})
             return
@@ -2200,10 +2225,14 @@ async def app(scope, receive, send):
             return
         mentah = await baca_isi_request(receive)
         muatan = json.loads(mentah.decode("utf-8") or "{}")
-        hasil = perbarui_pengaturan_sistem(
-            free_quota=muatan.get("free_quota_limit"),
-            premium_price=muatan.get("premium_price_idr"),
-        )
+        try:
+            hasil = perbarui_pengaturan_sistem(
+                free_quota=muatan.get("free_quota_limit"),
+                premium_price=muatan.get("premium_price_idr"),
+            )
+        except ValueError as galat_val:
+            await kirim_respon_json(send, 400, {"detail": str(galat_val)})
+            return
         await kirim_respon_json(send, 200, {"message": "Pengaturan sistem berhasil diperbarui", "data": hasil})
         return
 

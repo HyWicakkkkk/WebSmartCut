@@ -353,7 +353,11 @@ export default function App() {
   };
 
   const simpanHargaPremium = async () => {
-    const hargaAngka = Math.max(1000, parseInt(hargaPremiumBaru) || 39000);
+    const hargaAngka = Number(hargaPremiumBaru);
+    if (hargaPremiumBaru === '' || Number.isNaN(hargaAngka) || !Number.isInteger(hargaAngka) || hargaAngka < 1000) {
+      tampilkanNotifikasi('Nominal harga tidak valid (minimal Rp 1.000)');
+      return;
+    }
     setSedangSimpanHarga(true);
     try {
       const res = await fetch(`${ALAMAT_SERVER}/api/admin/config/settings`, {
@@ -409,7 +413,12 @@ export default function App() {
   };
 
   const eksekusiTerapkanKuotaGlobal = async () => {
-    const kuotaAngka = Math.max(0, parseInt(kuotaGlobalFree) || 0);
+    const kuotaAngka = Number(kuotaGlobalFree);
+    if (kuotaGlobalFree === '' || Number.isNaN(kuotaAngka) || !Number.isInteger(kuotaAngka) || kuotaAngka < 0) {
+      setTampilModalKonfirmasiKuota(false);
+      tampilkanNotifikasi('Nilai kuota harus berupa angka bulat positif.');
+      return;
+    }
     setSedangSimpanKuotaGlobal(true);
     try {
       const respon = await fetch(`${ALAMAT_SERVER}/api/admin/config/free-quota`, {
