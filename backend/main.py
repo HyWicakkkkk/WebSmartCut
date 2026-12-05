@@ -1093,88 +1093,132 @@ def buat_transaksi_midtrans_snap(data_pengguna: dict, metode_pembayaran: str = "
     client_key = ambil_kunci_client_midtrans()
     pengaturan = ambil_pengaturan_sistem()
     nominal_tagihan = int(pengaturan.get("premium_price_idr", 39000))
-    kode_pesanan = f"SMC-{data_pengguna['user_id']}-{int(time.time())}-{uuid.uuid4().hex[:4].upper()}"
+    awalan_order = f"SMC-{data_pengguna['user_id']}-{int(time.time())}"
+    kode_pesanan = f"{awalan_order}-{uuid.uuid4().hex[:4].upper()}"
 
     token_snap = f"snap-sb-{uuid.uuid4().hex[:16]}"
     redirect_url = f"https://app.sandbox.midtrans.com/snap/v2/vtweb/{token_snap}"
     mode_integrasi = "sandbox_simulator"
-    nomor_va_simulasi = f"8808{str(data_pengguna['user_id']).zfill(4)}{int(time.time()) % 1000000:06d}"
-    payload_qris = f"00020101021226590014ID.CO.MIDTRANS.WWW011893600814{kode_pesanan}520458125303360540{nominal_tagihan}5802ID5912WEB SMARTCUT6010BALIKPAPAN6304A1B2"
-    qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=350x350&data={urllib.parse.quote(payload_qris)}"
+    nomor_va_simulasi = ""
+    payload_qris = ""
+    qr_image_url = ""
     is_official_qr = False
+    is_official_va = False
     midtrans_error = None
+
+    detail_pelanggan = {
+        "first_name": data_pengguna.get("nama", "Pengguna SmartCut"),
+        "email": data_pengguna.get("email", "user@smartcut.com"),
+    }
 
     if apakah_kunci_midtrans_asli():
         kredensial_b64 = base64.b64encode(f"{server_key}:".encode("utf-8")).decode("utf-8")
         if metode_pembayaran.upper() == "QRIS":
-            muatan_charge = {
-                "payment_type": "qris",
-                "transaction_details": {
-                    "order_id": kode_pesanan,
-                    "gross_amount": nominal_tagihan,
-                },
-                "customer_details": {
-                    "first_name": data_pengguna.get("nama", "Pengguna SmartCut"),
-                    "email": data_pengguna.get("email", "user@smartcut.com"),
-                },
-                "qris": {"acquirer": "gopay"},
-            }
+            daftar_skema_qris = [
+                {"payment_type": "qris", "qris": {"acquirer": "gopay"}},
+                {"payment_type": "qris"},
+                {"payment_type": "gopay"},
+            ]
+            for indeks, skema in enumerate(daftar_skema_qris):
+                kandidat_order = kode_pesanan if indeks == 0 else f"{awalan_order}-{uuid.uuid4().hex[:4].upper()}"
+                muatan_charge = {
+                    **skema,
+                    "transaction_details": {
+                        "order_id": kandidat_order,
+                        "gross_amount": nominal_tagihan,
+                    },
+                    "customer_details": detail_pelanggan,
+                }
+                try:
+                    permintaan_charge = urllib.request.Request(
+                        "https://api.sandbox.midtrans.com/v2/charge",
+                        data=json.dumps(muatan_charge).encode("utf-8"),
+                        headers={
+                            "Accept": "application/json",
+                            "Content-Type": "application/json",
+                            "Authorization": f"Basic {kredensial_b64}",
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(permintaan_charge, timeout=12) as respon_charge:
+                        data_charge = json.loads(respon_charge.read().decode("utf-8"))
+                        status_kode = str(data_charge.get("status_code", ""))
+                        if status_kode in ("200", "201", "202"):
+                            url_ditemukan = ""
+                            for aksi in data_charge.get("actions", []):
+                                if aksi.get("name") in ("generate-qr-code", "generate-qr-code-v2") and aksi.get("url"):
+                                    url_ditemukan = aksi["url"]
+                                    break
+                            if url_ditemukan:
+                                kode_pesanan = kandidat_order
+                                qr_image_url = url_ditemukan
+                                payload_qris = data_charge.get("qr_string", "")
+                                is_official_qr = True
+                                mode_integrasi = "live_sandbox"
+                                midtrans_error = None
+                                break
+                            midtrans_error = "Midtrans tidak mengembalikan URL QR Code pada actions"
+                        else:
+                            midtrans_error = data_charge.get("status_message", f"Midtrans status {status_kode}")
+                            print(f"[MIDTRANS QRIS ATTEMPT {indeks + 1} REJECTED]: {data_charge}")
+                except urllib.error.HTTPError as err_http:
+                    isi_err = err_http.read().decode("utf-8", errors="ignore")
+                    midtrans_error = f"HTTP {err_http.code}: {isi_err}"
+                    print(f"[MIDTRANS QRIS HTTP ERROR]: {midtrans_error}")
+                    if err_http.code in (401, 403):
+                        break
+                except Exception as galat_charge:
+                    midtrans_error = str(galat_charge)
+                    print(f"[MIDTRANS QRIS ERROR]: {galat_charge}")
+                    break
         else:
-            muatan_charge = {
+            muatan_va = {
                 "payment_type": "bank_transfer",
                 "transaction_details": {
                     "order_id": kode_pesanan,
                     "gross_amount": nominal_tagihan,
                 },
-                "customer_details": {
-                    "first_name": data_pengguna.get("nama", "Pengguna SmartCut"),
-                    "email": data_pengguna.get("email", "user@smartcut.com"),
-                },
+                "customer_details": detail_pelanggan,
                 "bank_transfer": {"bank": "bca"},
             }
-
-        try:
-            permintaan_charge = urllib.request.Request(
-                "https://api.sandbox.midtrans.com/v2/charge",
-                data=json.dumps(muatan_charge).encode("utf-8"),
-                headers={
-                    "Accept": "application/json",
-                    "Content-Type": "application/json",
-                    "Authorization": f"Basic {kredensial_b64}",
-                },
-                method="POST",
-            )
-            with urllib.request.urlopen(permintaan_charge, timeout=10) as respon_charge:
-                data_charge = json.loads(respon_charge.read().decode("utf-8"))
-                status_kode = str(data_charge.get("status_code", ""))
-                if status_kode in ("200", "201", "202"):
-                    mode_integrasi = "live_sandbox"
-                    if metode_pembayaran.upper() == "QRIS":
-                        for aksi in data_charge.get("actions", []):
-                            if aksi.get("name") in ("generate-qr-code", "generate-qr-code-v2") and aksi.get("url"):
-                                qr_image_url = aksi["url"]
-                                is_official_qr = True
-                                break
-                        if data_charge.get("qr_string"):
-                            payload_qris = data_charge["qr_string"]
-                        if not is_official_qr:
-                            midtrans_error = "Midtrans tidak mengembalikan URL QR Code pada actions"
-                    else:
-                        va_list = data_charge.get("va_numbers", [])
+            try:
+                permintaan_va = urllib.request.Request(
+                    "https://api.sandbox.midtrans.com/v2/charge",
+                    data=json.dumps(muatan_va).encode("utf-8"),
+                    headers={
+                        "Accept": "application/json",
+                        "Content-Type": "application/json",
+                        "Authorization": f"Basic {kredensial_b64}",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(permintaan_va, timeout=12) as respon_va:
+                    data_va = json.loads(respon_va.read().decode("utf-8"))
+                    status_kode = str(data_va.get("status_code", ""))
+                    if status_kode in ("200", "201", "202"):
+                        va_list = data_va.get("va_numbers", [])
                         if va_list and va_list[0].get("va_number"):
                             nomor_va_simulasi = va_list[0]["va_number"]
-                else:
-                    midtrans_error = data_charge.get("status_message", f"Midtrans error status {status_kode}")
-                    print(f"[MIDTRANS CHARGE REJECTED]: {data_charge}")
-        except urllib.error.HTTPError as err_http:
-            isi_err = err_http.read().decode("utf-8", errors="ignore")
-            midtrans_error = f"HTTP {err_http.code}: {isi_err}"
-            print(f"[MIDTRANS CHARGE HTTP ERROR]: {midtrans_error}")
-        except Exception as galat_charge:
-            midtrans_error = str(galat_charge)
-            print(f"[MIDTRANS CHARGE ERROR]: {galat_charge}")
+                            is_official_va = True
+                            mode_integrasi = "live_sandbox"
+                        elif data_va.get("permata_va_number"):
+                            nomor_va_simulasi = data_va["permata_va_number"]
+                            is_official_va = True
+                            mode_integrasi = "live_sandbox"
+                        else:
+                            midtrans_error = "Midtrans tidak mengembalikan nomor Virtual Account"
+                    else:
+                        midtrans_error = data_va.get("status_message", f"Midtrans status {status_kode}")
+                        print(f"[MIDTRANS VA REJECTED]: {data_va}")
+            except urllib.error.HTTPError as err_http:
+                isi_err = err_http.read().decode("utf-8", errors="ignore")
+                midtrans_error = f"HTTP {err_http.code}: {isi_err}"
+                print(f"[MIDTRANS VA HTTP ERROR]: {midtrans_error}")
+            except Exception as galat_va:
+                midtrans_error = str(galat_va)
+                print(f"[MIDTRANS VA ERROR]: {galat_va}")
 
-    label_metode = "QRIS (Midtrans Sandbox)" if metode_pembayaran.upper() == "QRIS" else f"{metode_pembayaran} (Midtrans Sandbox)"
+    label_metode = "QRIS (Midtrans)" if metode_pembayaran.upper() == "QRIS" else f"{metode_pembayaran} (Midtrans)"
     koneksi = buka_koneksi_db()
     kursor = koneksi.cursor()
     kursor.execute(
@@ -1202,6 +1246,7 @@ def buat_transaksi_midtrans_snap(data_pengguna: dict, metode_pembayaran: str = "
         "qr_code_payload": payload_qris,
         "qr_image_url": qr_image_url,
         "is_official_qr": is_official_qr,
+        "is_official_va": is_official_va,
         "midtrans_error": midtrans_error,
     }
 
@@ -1797,6 +1842,36 @@ async def app(scope, receive, send):
             },
         )
         return
+
+    if metode_http == "GET" and jalur_url == "/api/transactions/qr-image":
+        param_qs = urllib.parse.parse_qs(scope.get("query_string", b"").decode("utf-8"))
+        url_qr = (param_qs.get("url") or [""])[0].strip()
+        kode_order = (param_qs.get("order_id") or ["SmartCut"])[0].strip()
+        if not url_qr.startswith(("https://api.sandbox.midtrans.com/", "https://api.midtrans.com/")):
+            await kirim_respon_json(send, 400, {"detail": "URL gambar QR tidak valid"})
+            return
+        try:
+            permintaan_gbr = urllib.request.Request(
+                url_qr,
+                headers={"User-Agent": "SmartCut-Backend/1.0", "Accept": "image/png,image/*,*/*"},
+                method="GET",
+            )
+            with urllib.request.urlopen(permintaan_gbr, timeout=12) as respon_gbr:
+                byte_gbr = respon_gbr.read()
+                tipe_konten = respon_gbr.headers.get("Content-Type", "image/png").encode("utf-8")
+            nama_aman = re.sub(r"[^a-zA-Z0-9_-]", "_", kode_order)
+            header_unduh = [
+                (b"content-type", tipe_konten),
+                (b"content-length", str(len(byte_gbr)).encode("utf-8")),
+                (b"content-disposition", f'attachment; filename="QRIS-{nama_aman}.png"'.encode("utf-8")),
+                (b"access-control-allow-origin", b"*"),
+            ]
+            await send({"type": "http.response.start", "status": 200, "headers": header_unduh})
+            await send({"type": "http.response.body", "body": byte_gbr})
+            return
+        except Exception as galat_gbr:
+            await kirim_respon_json(send, 502, {"detail": f"Gagal mengunduh gambar QR: {galat_gbr}"})
+            return
 
     if metode_http == "POST" and jalur_url == "/api/transactions/create-snap":
         data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)

@@ -716,7 +716,8 @@ export default function App() {
     }
   };
 
-  const prosesUpgradePremium = async () => {
+  const prosesUpgradePremium = async (metodeOverride) => {
+    const metodeTarget = typeof metodeOverride === 'string' ? metodeOverride : metodeBayarSnap;
     setSedangUpgrade(true);
     try {
       const respon = await fetch(`${ALAMAT_SERVER}/api/transactions/create-snap`, {
@@ -725,10 +726,20 @@ export default function App() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${tokenSesi}`,
         },
-        body: JSON.stringify({ payment_type: metodeBayarSnap }),
+        body: JSON.stringify({ payment_type: metodeTarget }),
       });
       const hasil = await respon.json();
       if (respon.ok) {
+        const validQr = metodeTarget === 'QRIS' && hasil.is_official_qr && hasil.qr_image_url;
+        const validVa = metodeTarget !== 'QRIS' && hasil.is_official_va && hasil.va_number;
+        if (!validQr && !validVa) {
+          tampilkanNotifikasi(
+            hasil.midtrans_error
+              ? `Gagal terhubung ke Midtrans: ${hasil.midtrans_error}`
+              : 'Gagal membuat kode pembayaran Midtrans. Pastikan koneksi internet server aktif.'
+          );
+          return;
+        }
         setDataSnapMidtrans(hasil);
       } else {
         tampilkanNotifikasi(hasil.detail || 'Gagal membuat transaksi Midtrans');
@@ -741,8 +752,19 @@ export default function App() {
     }
   };
 
-  const cekStatusMidtrans = async (orderId) => {
-    setSedangUpgrade(true);
+  const gantiTabPembayaranModal = (metodeBaru) => {
+    if (metodeBaru === metodeBayarSnap || sedangUpgrade) return;
+    setMetodeBayarSnap(metodeBaru);
+    if (metodeBaru === 'QRIS' && !dataSnapMidtrans?.qr_image_url) {
+      prosesUpgradePremium('QRIS');
+    } else if (metodeBaru !== 'QRIS' && !dataSnapMidtrans?.va_number) {
+      prosesUpgradePremium('BCA Virtual Account');
+    }
+  };
+
+  const cekStatusMidtrans = async (orderId, senyap = false) => {
+    if (!orderId) return;
+    if (!senyap) setSedangUpgrade(true);
     try {
       const respon = await fetch(`${ALAMAT_SERVER}/api/transactions/check-status`, {
         method: 'POST',
@@ -762,25 +784,39 @@ export default function App() {
             muatTransaksiAdmin(filterStatusTransaksi);
             muatStatistikAdmin();
           }
-          tampilkanNotifikasi(`Pembayaran Midtrans terverifikasi! Akun aktif Premium (${hasil.order_id})`);
-        } else {
-          tampilkanNotifikasi(`Status di Midtrans masih: ${hasil.payment_status}. Silakan selesaikan Scan QR / Bayar terlebih dahulu.`);
+          tampilkanNotifikasi(`Pembayaran berhasil diverifikasi! Akun aktif Premium (${hasil.order_id})`);
+        } else if (!senyap) {
+          tampilkanNotifikasi('Pembayaran belum diterima. Silakan selesaikan pembayaran terlebih dahulu.');
         }
-      } else {
-        tampilkanNotifikasi(hasil.detail || 'Gagal mengecek status ke Midtrans');
+      } else if (!senyap) {
+        tampilkanNotifikasi(hasil.detail || 'Gagal mengecek status pembayaran');
       }
     } catch (galat) {
-      console.error(galat);
-      tampilkanNotifikasi('Gagal menghubungi server pembayaran');
+      if (!senyap) {
+        console.error(galat);
+        tampilkanNotifikasi('Gagal menghubungi server pembayaran');
+      }
     } finally {
-      setSedangUpgrade(false);
+      if (!senyap) setSedangUpgrade(false);
     }
   };
 
-  const unduhGambarQr = async (orderId, imageUrl, payload) => {
-    const urlTarget = imageUrl || `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(payload || '')}`;
+  useEffect(() => {
+    if (!tampilModalUpgrade || !dataSnapMidtrans?.order_id) return undefined;
+    const intervalCek = setInterval(() => {
+      cekStatusMidtrans(dataSnapMidtrans.order_id, true);
+    }, 5000);
+    return () => clearInterval(intervalCek);
+  }, [tampilModalUpgrade, dataSnapMidtrans?.order_id]);
+
+  const unduhGambarQr = async (orderId, imageUrl) => {
+    if (!imageUrl) {
+      tampilkanNotifikasi('Gambar QR belum tersedia');
+      return;
+    }
+    const urlProxy = `${ALAMAT_SERVER}/api/transactions/qr-image?url=${encodeURIComponent(imageUrl)}&order_id=${encodeURIComponent(orderId || 'SmartCut')}`;
     try {
-      const res = await fetch(urlTarget);
+      const res = await fetch(urlProxy);
       if (res.ok) {
         const blob = await res.blob();
         const blobUrl = window.URL.createObjectURL(blob);
@@ -795,39 +831,9 @@ export default function App() {
         return;
       }
     } catch (err) {
-      console.warn('Gagal unduh gambar dari internet, beralih ke canvas fallback:', err);
+      console.error('Gagal mengunduh gambar QR:', err);
     }
-
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = 350;
-      canvas.height = 350;
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, 350, 350);
-
-      const svgEl = document.getElementById('qris-svg-element');
-      if (svgEl) {
-        const xml = new XMLSerializer().serializeToString(svgEl);
-        const img = new Image();
-        img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(xml)));
-        img.onload = () => {
-          ctx.drawImage(img, 25, 25, 300, 300);
-          const pngUrl = canvas.toDataURL('image/png');
-          const a = document.createElement('a');
-          a.href = pngUrl;
-          a.download = `QRIS-${orderId || 'SmartCut'}.png`;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          tampilkanNotifikasi('QR Code QRIS berhasil diunduh (PNG)');
-        };
-        return;
-      }
-    } catch (e) {
-      console.error(e);
-      tampilkanNotifikasi('Gagal mengunduh gambar QR');
-    }
+    window.open(imageUrl, '_blank', 'noopener,noreferrer');
   };
 
   const formatDetik = (detik) => {
@@ -2898,7 +2904,7 @@ export default function App() {
                   </div>
                   <div>
                     <span className="inline-block px-2 py-0.5 rounded bg-emerald-50 text-[#004D3E] text-[10px] font-bold uppercase tracking-wider">
-                      Midtrans Snap Sandbox
+                      Midtrans Payment Gateway
                     </span>
                     <h3 className="font-heading text-base font-bold text-zinc-900">
                       Upgrade ke SmartCut Premium
@@ -2933,7 +2939,7 @@ export default function App() {
 
                 <div className="mb-4">
                   <label className="block text-[11px] font-semibold text-zinc-700 mb-1.5">
-                    Pilih Metode Pembayaran Midtrans:
+                    Pilih Metode Pembayaran:
                   </label>
                   <div className="grid grid-cols-2 gap-2">
                     {['QRIS', 'BCA Virtual Account'].map((metode) => (
@@ -2964,19 +2970,19 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={prosesUpgradePremium}
+                    onClick={() => prosesUpgradePremium(metodeBayarSnap)}
                     disabled={sedangUpgrade}
                     className="flex-1 py-2 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold cursor-pointer shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
                   >
                     {sedangUpgrade ? (
                       <>
                         <Loader2 className="size-3.5 animate-spin" />
-                        <span>Membuat Snap...</span>
+                        <span>Memproses...</span>
                       </>
                     ) : (
                       <>
                         <Wallet className="size-3.5" />
-                        <span>Lanjut ke Midtrans</span>
+                        <span>Lanjutkan Pembayaran</span>
                       </>
                     )}
                   </button>
@@ -2984,10 +2990,10 @@ export default function App() {
               </>
             ) : (
               <div className="space-y-4">
-                <div className="border-b border-zinc-200 pb-3">
+                <div className="border-b border-zinc-200 pb-3 pr-6">
                   <div className="flex items-center justify-between">
-                    <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold uppercase">
-                      Midtrans Snap Sandbox
+                    <span className="px-2 py-0.5 rounded bg-emerald-50 text-[#004D3E] text-[10px] font-bold uppercase tracking-wider">
+                      Midtrans Payment
                     </span>
                     <span className="font-mono text-[11px] text-zinc-500">{dataSnapMidtrans.order_id}</span>
                   </div>
@@ -2997,16 +3003,14 @@ export default function App() {
                       Rp {(dataSnapMidtrans.amount || 39000).toLocaleString("id-ID")}
                     </span>
                   </div>
-                  <p className="font-mono text-[10px] text-zinc-400 mt-0.5 truncate">
-                    Snap Token: {dataSnapMidtrans.snap_token}
-                  </p>
                 </div>
 
                 <div className="flex rounded-lg bg-zinc-100 p-1 text-xs font-semibold">
                   <button
                     type="button"
-                    onClick={() => setMetodeBayarSnap('QRIS')}
-                    className={`flex-1 py-1.5 rounded-md transition cursor-pointer ${
+                    disabled={sedangUpgrade}
+                    onClick={() => gantiTabPembayaranModal('QRIS')}
+                    className={`flex-1 py-1.5 rounded-md transition cursor-pointer disabled:opacity-60 ${
                       metodeBayarSnap === 'QRIS' ? 'bg-white text-zinc-900 shadow-2xs' : 'text-zinc-600'
                     }`}
                   >
@@ -3014,8 +3018,9 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setMetodeBayarSnap('BCA Virtual Account')}
-                    className={`flex-1 py-1.5 rounded-md transition cursor-pointer ${
+                    disabled={sedangUpgrade}
+                    onClick={() => gantiTabPembayaranModal('BCA Virtual Account')}
+                    className={`flex-1 py-1.5 rounded-md transition cursor-pointer disabled:opacity-60 ${
                       metodeBayarSnap !== 'QRIS' ? 'bg-white text-zinc-900 shadow-2xs' : 'text-zinc-600'
                     }`}
                   >
@@ -3026,65 +3031,29 @@ export default function App() {
                 {metodeBayarSnap === 'QRIS' ? (
                   <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 space-y-3 text-center">
                     <div>
-                      <p className="text-xs font-bold text-zinc-800">WEB SMARTCUT SYSTEM</p>
-                      <p className="text-[10px] text-zinc-500 font-mono">NMID: ID102600814{dataSnapMidtrans.order_id}</p>
+                      <p className="text-xs font-bold text-zinc-800">SMARTCUT PREMIUM</p>
+                      <p className="text-[10px] text-zinc-500 font-mono">Order ID: {dataSnapMidtrans.order_id}</p>
                     </div>
 
-                    <div className="mx-auto size-40 bg-white p-2 rounded-lg border border-zinc-200 flex items-center justify-center relative shadow-2xs">
-                      <img
-                        src={
-                          dataSnapMidtrans.qr_image_url ||
-                          `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(
-                            dataSnapMidtrans.qr_code_payload || dataSnapMidtrans.order_id
-                          )}`
-                        }
-                        alt={`QRIS ${dataSnapMidtrans.order_id}`}
-                        className="w-full h-full object-contain"
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none';
-                          const svgFallback = document.getElementById('qris-svg-element');
-                          if (svgFallback) svgFallback.style.display = 'block';
-                        }}
-                      />
-                      <svg
-                        id="qris-svg-element"
-                        viewBox="0 0 100 100"
-                        className="w-full h-full fill-zinc-900 hidden"
-                      >
-                        <rect x="5" y="5" width="25" height="25" />
-                        <rect x="10" y="10" width="15" height="15" fill="white" />
-                        <rect x="14" y="14" width="7" height="7" />
-                        <rect x="70" y="5" width="25" height="25" />
-                        <rect x="75" y="10" width="15" height="15" fill="white" />
-                        <rect x="79" y="14" width="7" height="7" />
-                        <rect x="5" y="70" width="25" height="25" />
-                        <rect x="10" y="75" width="15" height="15" fill="white" />
-                        <rect x="14" y="79" width="7" height="7" />
-                        <rect x="38" y="10" width="8" height="8" />
-                        <rect x="52" y="18" width="10" height="8" />
-                        <rect x="36" y="34" width="12" height="12" />
-                        <rect x="54" y="38" width="8" height="16" />
-                        <rect x="12" y="42" width="16" height="8" />
-                        <rect x="40" y="56" width="14" height="8" />
-                        <rect x="70" y="44" width="20" height="8" />
-                        <rect x="66" y="64" width="12" height="12" />
-                        <rect x="82" y="76" width="12" height="16" />
-                        <rect x="42" y="74" width="16" height="16" />
-                      </svg>
+                    <div className="mx-auto size-44 bg-white p-2 rounded-lg border border-zinc-200 flex items-center justify-center relative shadow-2xs">
+                      {sedangUpgrade && !dataSnapMidtrans.qr_image_url ? (
+                        <Loader2 className="size-6 animate-spin text-[#004D3E]" />
+                      ) : (
+                        <img
+                          src={dataSnapMidtrans.qr_image_url}
+                          alt={`QRIS ${dataSnapMidtrans.order_id}`}
+                          className="w-full h-full object-contain"
+                        />
+                      )}
                     </div>
 
-                    {/* Tombol Aksi: Salin URL QR & Download QR */}
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => {
-                          const urlGambar =
-                            dataSnapMidtrans.qr_image_url ||
-                            `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(
-                              dataSnapMidtrans.qr_code_payload || ''
-                            )}`;
-                          navigator.clipboard?.writeText(urlGambar);
-                          tampilkanNotifikasi('URL Gambar QRIS disalin untuk simulator Midtrans');
+                          if (!dataSnapMidtrans.qr_image_url) return;
+                          navigator.clipboard?.writeText(dataSnapMidtrans.qr_image_url);
+                          tampilkanNotifikasi('URL QRIS berhasil disalin');
                         }}
                         className="flex-1 py-1.5 px-2 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition"
                         title="Salin URL Gambar QR Code"
@@ -3097,8 +3066,7 @@ export default function App() {
                         onClick={() =>
                           unduhGambarQr(
                             dataSnapMidtrans.order_id,
-                            dataSnapMidtrans.qr_image_url,
-                            dataSnapMidtrans.qr_code_payload
+                            dataSnapMidtrans.qr_image_url
                           )
                         }
                         className="flex-1 py-1.5 px-2 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition"
@@ -3109,97 +3077,27 @@ export default function App() {
                       </button>
                     </div>
 
-                    {/* Kotak Input URL untuk Simulator Midtrans */}
-                    <div className="p-2.5 rounded-lg bg-white border border-zinc-200 text-left space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] text-zinc-400 block font-medium">QR Code Image URL (Simulator Midtrans)</span>
-                        <a
-                          href="https://simulator.sandbox.midtrans.com/v2/qris/index"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-[10px] text-[#004D3E] hover:underline flex items-center gap-0.5"
-                          title="Buka simulator Midtrans di tab baru"
-                        >
-                          <span>Buka Simulator</span>
-                          <ExternalLink className="size-2.5" />
-                        </a>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          readOnly
-                          value={
-                            dataSnapMidtrans.qr_image_url ||
-                            `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(
-                              dataSnapMidtrans.qr_code_payload || ''
-                            )}`
-                          }
-                          className="flex-1 bg-zinc-50 border border-zinc-200 rounded px-2 py-1 text-[11px] font-mono text-zinc-600 truncate focus:outline-none select-all"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const urlGambar =
-                              dataSnapMidtrans.qr_image_url ||
-                              `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(
-                                dataSnapMidtrans.qr_code_payload || ''
-                              )}`;
-                            navigator.clipboard?.writeText(urlGambar);
-                            tampilkanNotifikasi('URL Gambar QRIS disalin');
-                          }}
-                          className="px-2 py-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0"
-                        >
-                          <Copy className="size-3" />
-                          <span>Salin</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {dataSnapMidtrans.is_official_qr ? (
-                      <div className="rounded-lg bg-emerald-50/80 border border-emerald-200/80 p-2 text-left text-[11px] text-emerald-800 space-y-0.5">
-                        <p className="font-semibold text-emerald-900 flex items-center gap-1">
-                          <CheckCircle2 className="size-3.5 text-emerald-600 shrink-0" />
-                          <span>QRIS Resmi Midtrans Sandbox Siap Dipindai</span>
-                        </p>
-                        <p className="text-[10px] leading-relaxed text-emerald-700">
-                          Klik <strong>Salin URL QR</strong> lalu tempel di <code>simulator.sandbox.midtrans.com</code> dan tekan <strong>Scan QR</strong>. Setelah bayar di simulator, klik tombol <strong>Cek Status Pembayaran (Midtrans)</strong> di bawah.
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="rounded-lg bg-amber-50/80 border border-amber-200/80 p-2 text-left text-[11px] text-amber-800 space-y-1">
-                        <p className="font-semibold text-amber-900 flex items-center gap-1">
-                          <AlertCircle className="size-3.5 text-amber-600 shrink-0" />
-                          <span>Pemberitahuan Simulator Midtrans</span>
-                        </p>
-                        <p className="text-[10px] leading-relaxed text-amber-700">
-                          {dataSnapMidtrans.midtrans_error
-                            ? `Gagal terhubung ke Midtrans Cloud (${dataSnapMidtrans.midtrans_error}). URL QR lokal tidak dapat dibaca oleh simulator.sandbox.midtrans.com.`
-                            : 'Situs web simulator.sandbox.midtrans.com hanya mengenali QR dari transaksi yang terdaftar di cloud Midtrans menggunakan Server Key Sandbox terdaftar.'}{' '}
-                          Gunakan tombol <strong>"Simulasikan Pembayaran Sukses (Settlement)"</strong> di bawah untuk uji coba lokal.
-                        </p>
-                      </div>
-                    )}
-
-                    <p className="text-[11px] text-zinc-500 text-left">
-                      Untuk pengujian otomatis, tekan tombol <strong className="font-semibold text-zinc-700">Simulasikan Pembayaran Sukses (Settlement)</strong> di bawah.
+                    <p className="text-[11px] text-zinc-500 leading-relaxed">
+                      Pindai kode QRIS di atas melalui aplikasi pembayaran Anda. Status langganan akan aktif otomatis setelah pembayaran berhasil.
                     </p>
                   </div>
                 ) : (
                   <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 space-y-2.5 text-xs">
                     <div className="flex items-center justify-between">
                       <span className="text-zinc-500">Bank Tujuan</span>
-                      <span className="font-bold text-zinc-900">BCA Virtual Account (Sandbox)</span>
+                      <span className="font-bold text-zinc-900">BCA Virtual Account</span>
                     </div>
                     <div className="p-2.5 rounded-lg bg-white border border-zinc-200 flex items-center justify-between">
                       <div>
                         <span className="text-[10px] text-zinc-400 block">Nomor Virtual Account</span>
                         <span className="font-mono text-sm font-bold text-zinc-900 tracking-wider">
-                          {dataSnapMidtrans.va_number}
+                          {dataSnapMidtrans.va_number || 'Memuat nomor VA...'}
                         </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => {
+                          if (!dataSnapMidtrans.va_number) return;
                           navigator.clipboard?.writeText(dataSnapMidtrans.va_number);
                           tampilkanNotifikasi('Nomor Virtual Account disalin');
                         }}
@@ -3209,64 +3107,21 @@ export default function App() {
                         <span>Salin</span>
                       </button>
                     </div>
-                    <p className="text-[11px] text-zinc-500">
-                      Gunakan nomor VA di atas pada Midtrans BCA VA Simulator atau selesaikan simulasi pembayaran di bawah.
+                    <p className="text-[11px] text-zinc-500 leading-relaxed">
+                      Selesaikan pembayaran ke nomor Virtual Account di atas. Status langganan akan aktif otomatis setelah pembayaran diterima.
                     </p>
                   </div>
                 )}
 
-                <div className="flex flex-col gap-2 pt-1">
-                  {dataSnapMidtrans.mode === 'live_sandbox' && (
-                    <button
-                      type="button"
-                      disabled={sedangUpgrade}
-                      onClick={() => cekStatusMidtrans(dataSnapMidtrans.order_id)}
-                      className="w-full py-2.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold cursor-pointer shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
-                    >
-                      <RefreshCw className={`size-3.5 ${sedangUpgrade ? 'animate-spin' : ''}`} />
-                      <span>Cek Status Pembayaran (Midtrans)</span>
-                    </button>
-                  )}
-
+                <div className="pt-1">
                   <button
                     type="button"
                     disabled={sedangUpgrade}
-                    onClick={() =>
-                      selesaikanVerifikasiMidtrans(
-                        dataSnapMidtrans.order_id,
-                        'settlement',
-                        `${metodeBayarSnap} (Midtrans Sandbox)`
-                      )
-                    }
-                    className="w-full py-2.5 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold cursor-pointer shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    onClick={() => cekStatusMidtrans(dataSnapMidtrans.order_id, false)}
+                    className="w-full py-2.5 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold cursor-pointer shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50 transition"
                   >
-                    {sedangUpgrade ? (
-                      <>
-                        <Loader2 className="size-3.5 animate-spin" />
-                        <span>Memverifikasi Settlement...</span>
-                      </>
-                    ) : (
-                      <>
-                        <CheckCircle2 className="size-4" />
-                        <span>Simulasikan Pembayaran Sukses (Settlement)</span>
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={sedangUpgrade}
-                    onClick={() => {
-                      tampilkanNotifikasi(`Transaksi ${dataSnapMidtrans.order_id} disimpan dengan status Pending`);
-                      setDataSnapMidtrans(null);
-                      setTampilModalUpgrade(false);
-                      if (dataPengguna?.role === 'admin') {
-                        muatTransaksiAdmin(filterStatusTransaksi);
-                      }
-                    }}
-                    className="w-full py-2 rounded-lg border border-zinc-200 hover:bg-zinc-50 text-zinc-600 text-xs font-medium cursor-pointer"
-                  >
-                    Biarkan Status Menunggu (Pending)
+                    <RefreshCw className={`size-3.5 ${sedangUpgrade ? 'animate-spin' : ''}`} />
+                    <span>{sedangUpgrade ? 'Memeriksa Status Pembayaran...' : 'Cek Status Pembayaran'}</span>
                   </button>
                 </div>
               </div>
