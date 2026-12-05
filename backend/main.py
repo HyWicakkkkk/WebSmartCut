@@ -11,6 +11,7 @@ import threading
 import subprocess
 import urllib.request
 import urllib.parse
+import urllib.error
 import yt_dlp
 import imageio_ffmpeg
 
@@ -37,17 +38,23 @@ def muat_berkas_env():
                 kunci, nilai = teks.split("=", 1)
                 kunci_bersih = kunci.strip()
                 nilai_bersih = nilai.strip().strip('"').strip("'")
-                if kunci_bersih and kunci_bersih not in os.environ:
+                if kunci_bersih:
                     os.environ[kunci_bersih] = nilai_bersih
 
 
 muat_berkas_env()
 
+def ambil_kunci_server_midtrans() -> str:
+    muat_berkas_env()
+    return os.getenv("MIDTRANS_SERVER_KEY", "SB-Mid-server-SmartCutSandbox2026").strip()
+
+def ambil_kunci_client_midtrans() -> str:
+    muat_berkas_env()
+    return os.getenv("MIDTRANS_CLIENT_KEY", "SB-Mid-client-SmartCutSandbox2026").strip()
+
 KUNCI_RAHASIA_JWT = os.getenv("JWT_SECRET_KEY", "smartcut-kunci-rahasia-11241062")
 DURASI_SESI_JAM = 24
 
-MIDTRANS_SERVER_KEY = os.getenv("MIDTRANS_SERVER_KEY", "SB-Mid-server-SmartCutSandbox2026")
-MIDTRANS_CLIENT_KEY = os.getenv("MIDTRANS_CLIENT_KEY", "SB-Mid-client-SmartCutSandbox2026")
 MIDTRANS_SNAP_API_URL = "https://app.sandbox.midtrans.com/snap/v1/transactions"
 
 POLA_EMAIL = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
@@ -1073,7 +1080,7 @@ def ambil_daftar_transaksi_admin(batas: int = 50, posisi: int = 0, filter_status
 
 
 def apakah_kunci_midtrans_asli() -> bool:
-    kunci = (MIDTRANS_SERVER_KEY or "").strip()
+    kunci = ambil_kunci_server_midtrans()
     return (
         kunci.startswith("SB-Mid-server-")
         and kunci not in ("SB-Mid-server-SmartCutSandbox2026", "SB-Mid-server-XXXXXXXXXXXXXXXXXXXX")
@@ -1082,39 +1089,54 @@ def apakah_kunci_midtrans_asli() -> bool:
 
 
 def buat_transaksi_midtrans_snap(data_pengguna: dict, metode_pembayaran: str = "QRIS"):
+    server_key = ambil_kunci_server_midtrans()
+    client_key = ambil_kunci_client_midtrans()
     pengaturan = ambil_pengaturan_sistem()
     nominal_tagihan = int(pengaturan.get("premium_price_idr", 39000))
     kode_pesanan = f"SMC-{data_pengguna['user_id']}-{int(time.time())}-{uuid.uuid4().hex[:4].upper()}"
 
-    muatan_snap = {
-        "transaction_details": {
-            "order_id": kode_pesanan,
-            "gross_amount": nominal_tagihan,
-        },
-        "customer_details": {
-            "first_name": data_pengguna.get("nama", "Pengguna SmartCut"),
-            "email": data_pengguna.get("email", "user@smartcut.com"),
-        },
-        "item_details": [
-            {
-                "id": "SMARTCUT-PRO-1M",
-                "price": nominal_tagihan,
-                "quantity": 1,
-                "name": "Langganan SmartCut Premium (1 Bulan)",
-            }
-        ],
-    }
-
     token_snap = f"snap-sb-{uuid.uuid4().hex[:16]}"
     redirect_url = f"https://app.sandbox.midtrans.com/snap/v2/vtweb/{token_snap}"
     mode_integrasi = "sandbox_simulator"
+    nomor_va_simulasi = f"8808{str(data_pengguna['user_id']).zfill(4)}{int(time.time()) % 1000000:06d}"
+    payload_qris = f"00020101021226590014ID.CO.MIDTRANS.WWW011893600814{kode_pesanan}520458125303360540{nominal_tagihan}5802ID5912WEB SMARTCUT6010BALIKPAPAN6304A1B2"
+    qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=350x350&data={urllib.parse.quote(payload_qris)}"
+    is_official_qr = False
+    midtrans_error = None
 
     if apakah_kunci_midtrans_asli():
+        kredensial_b64 = base64.b64encode(f"{server_key}:".encode("utf-8")).decode("utf-8")
+        if metode_pembayaran.upper() == "QRIS":
+            muatan_charge = {
+                "payment_type": "qris",
+                "transaction_details": {
+                    "order_id": kode_pesanan,
+                    "gross_amount": nominal_tagihan,
+                },
+                "customer_details": {
+                    "first_name": data_pengguna.get("nama", "Pengguna SmartCut"),
+                    "email": data_pengguna.get("email", "user@smartcut.com"),
+                },
+                "qris": {"acquirer": "gopay"},
+            }
+        else:
+            muatan_charge = {
+                "payment_type": "bank_transfer",
+                "transaction_details": {
+                    "order_id": kode_pesanan,
+                    "gross_amount": nominal_tagihan,
+                },
+                "customer_details": {
+                    "first_name": data_pengguna.get("nama", "Pengguna SmartCut"),
+                    "email": data_pengguna.get("email", "user@smartcut.com"),
+                },
+                "bank_transfer": {"bank": "bca"},
+            }
+
         try:
-            kredensial_b64 = base64.b64encode(f"{MIDTRANS_SERVER_KEY}:".encode("utf-8")).decode("utf-8")
-            permintaan = urllib.request.Request(
-                MIDTRANS_SNAP_API_URL,
-                data=json.dumps(muatan_snap).encode("utf-8"),
+            permintaan_charge = urllib.request.Request(
+                "https://api.sandbox.midtrans.com/v2/charge",
+                data=json.dumps(muatan_charge).encode("utf-8"),
                 headers={
                     "Accept": "application/json",
                     "Content-Type": "application/json",
@@ -1122,14 +1144,35 @@ def buat_transaksi_midtrans_snap(data_pengguna: dict, metode_pembayaran: str = "
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(permintaan, timeout=8) as respon_http:
-                data_balasan = json.loads(respon_http.read().decode("utf-8"))
-                if data_balasan.get("token"):
-                    token_snap = data_balasan["token"]
-                    redirect_url = data_balasan.get("redirect_url", redirect_url)
+            with urllib.request.urlopen(permintaan_charge, timeout=10) as respon_charge:
+                data_charge = json.loads(respon_charge.read().decode("utf-8"))
+                status_kode = str(data_charge.get("status_code", ""))
+                if status_kode in ("200", "201", "202"):
                     mode_integrasi = "live_sandbox"
-        except Exception:
-            mode_integrasi = "sandbox_simulator"
+                    if metode_pembayaran.upper() == "QRIS":
+                        for aksi in data_charge.get("actions", []):
+                            if aksi.get("name") in ("generate-qr-code", "generate-qr-code-v2") and aksi.get("url"):
+                                qr_image_url = aksi["url"]
+                                is_official_qr = True
+                                break
+                        if data_charge.get("qr_string"):
+                            payload_qris = data_charge["qr_string"]
+                        if not is_official_qr:
+                            midtrans_error = "Midtrans tidak mengembalikan URL QR Code pada actions"
+                    else:
+                        va_list = data_charge.get("va_numbers", [])
+                        if va_list and va_list[0].get("va_number"):
+                            nomor_va_simulasi = va_list[0]["va_number"]
+                else:
+                    midtrans_error = data_charge.get("status_message", f"Midtrans error status {status_kode}")
+                    print(f"[MIDTRANS CHARGE REJECTED]: {data_charge}")
+        except urllib.error.HTTPError as err_http:
+            isi_err = err_http.read().decode("utf-8", errors="ignore")
+            midtrans_error = f"HTTP {err_http.code}: {isi_err}"
+            print(f"[MIDTRANS CHARGE HTTP ERROR]: {midtrans_error}")
+        except Exception as galat_charge:
+            midtrans_error = str(galat_charge)
+            print(f"[MIDTRANS CHARGE ERROR]: {galat_charge}")
 
     label_metode = "QRIS (Midtrans Sandbox)" if metode_pembayaran.upper() == "QRIS" else f"{metode_pembayaran} (Midtrans Sandbox)"
     koneksi = buka_koneksi_db()
@@ -1145,41 +1188,6 @@ def buat_transaksi_midtrans_snap(data_pengguna: dict, metode_pembayaran: str = "
     koneksi.commit()
     koneksi.close()
 
-    nomor_va_simulasi = f"8808{str(data_pengguna['user_id']).zfill(4)}{int(time.time()) % 1000000:06d}"
-    payload_qris = f"00020101021226590014ID.CO.MIDTRANS.WWW011893600814{kode_pesanan}520458125303360540{nominal_tagihan}5802ID5912WEB SMARTCUT6010BALIKPAPAN6304A1B2"
-    qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=350x350&data={urllib.parse.quote(payload_qris)}"
-
-    if apakah_kunci_midtrans_asli() and metode_pembayaran.upper() == "QRIS":
-        try:
-            kredensial_b64 = base64.b64encode(f"{MIDTRANS_SERVER_KEY}:".encode("utf-8")).decode("utf-8")
-            muatan_qris = {
-                "payment_type": "qris",
-                "transaction_details": {
-                    "order_id": kode_pesanan,
-                    "gross_amount": nominal_tagihan,
-                },
-                "qris": {"acquirer": "gopay"},
-            }
-            permintaan_qris = urllib.request.Request(
-                "https://api.sandbox.midtrans.com/v2/charge",
-                data=json.dumps(muatan_qris).encode("utf-8"),
-                headers={
-                    "Accept": "application/json",
-                    "Content-Type": "application/json",
-                    "Authorization": f"Basic {kredensial_b64}",
-                },
-                method="POST",
-            )
-            with urllib.request.urlopen(permintaan_qris, timeout=8) as respon_qris:
-                data_qris = json.loads(respon_qris.read().decode("utf-8"))
-                for aksi in data_qris.get("actions", []):
-                    if aksi.get("name") in ("generate-qr-code", "generate-qr-code-v2"):
-                        qr_image_url = aksi.get("url", qr_image_url)
-                if data_qris.get("qr_string"):
-                    payload_qris = data_qris["qr_string"]
-        except Exception:
-            pass
-
     return {
         "transaction_id": id_transaksi,
         "order_id": kode_pesanan,
@@ -1189,15 +1197,18 @@ def buat_transaksi_midtrans_snap(data_pengguna: dict, metode_pembayaran: str = "
         "payment_status": "pending",
         "payment_type": label_metode,
         "mode": mode_integrasi,
-        "client_key": MIDTRANS_CLIENT_KEY,
+        "client_key": client_key,
         "va_number": nomor_va_simulasi,
         "qr_code_payload": payload_qris,
         "qr_image_url": qr_image_url,
+        "is_official_qr": is_official_qr,
+        "midtrans_error": midtrans_error,
     }
 
 
 def hitung_signature_midtrans(order_id: str, status_code: str, gross_amount: str) -> str:
-    bahan = f"{order_id}{status_code}{gross_amount}{MIDTRANS_SERVER_KEY}"
+    server_key = ambil_kunci_server_midtrans()
+    bahan = f"{order_id}{status_code}{gross_amount}{server_key}"
     return hashlib.sha512(bahan.encode("utf-8")).hexdigest()
 
 
@@ -1778,7 +1789,7 @@ async def app(scope, receive, send):
             send,
             200,
             {
-                "client_key": MIDTRANS_CLIENT_KEY,
+                "client_key": ambil_kunci_client_midtrans(),
                 "premium_price_idr": pengaturan.get("premium_price_idr", 39000),
                 "free_quota_limit": pengaturan.get("free_quota_limit", 2),
                 "is_sandbox": True,
@@ -1822,6 +1833,63 @@ async def app(scope, receive, send):
             return
         await kirim_respon_json(send, 200, hasil_verifikasi)
         return
+
+    if metode_http == "POST" and jalur_url == "/api/transactions/check-status":
+        data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)
+        if galat_auth:
+            await kirim_respon_json(send, galat_auth[0], galat_auth[1])
+            return
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        kode_pesanan = (muatan.get("order_id") or "").strip()
+        if not kode_pesanan:
+            await kirim_respon_json(send, 400, {"detail": "order_id wajib diisi"})
+            return
+        if not apakah_kunci_midtrans_asli():
+            await kirim_respon_json(send, 400, {"detail": "Server Key Midtrans Sandbox belum terpasang"})
+            return
+        server_key = ambil_kunci_server_midtrans()
+        kredensial_b64 = base64.b64encode(f"{server_key}:".encode("utf-8")).decode("utf-8")
+        try:
+            permintaan_status = urllib.request.Request(
+                f"https://api.sandbox.midtrans.com/v2/{urllib.parse.quote(kode_pesanan)}/status",
+                headers={
+                    "Accept": "application/json",
+                    "Authorization": f"Basic {kredensial_b64}",
+                },
+                method="GET",
+            )
+            with urllib.request.urlopen(permintaan_status, timeout=10) as respon_status:
+                data_status = json.loads(respon_status.read().decode("utf-8"))
+            tx_status = str(data_status.get("transaction_status", "pending")).lower()
+            if tx_status in ("settlement", "capture"):
+                hasil_verif, galat_verif = selesaikan_pembayaran_midtrans(
+                    order_id=kode_pesanan,
+                    transaction_status="settlement",
+                    payment_type=data_status.get("payment_type", "QRIS (Midtrans Sandbox)"),
+                )
+                if galat_verif:
+                    await kirim_respon_json(send, galat_verif[0], galat_verif[1])
+                    return
+                await kirim_respon_json(send, 200, hasil_verif)
+                return
+            await kirim_respon_json(
+                send,
+                200,
+                {
+                    "order_id": kode_pesanan,
+                    "payment_status": tx_status,
+                    "status_message": data_status.get("status_message", f"Status di Midtrans: {tx_status}"),
+                },
+            )
+            return
+        except urllib.error.HTTPError as err_http:
+            isi_err = err_http.read().decode("utf-8", errors="ignore")
+            await kirim_respon_json(send, 502, {"detail": f"Gagal cek status Midtrans ({err_http.code}): {isi_err}"})
+            return
+        except Exception as galat_cek:
+            await kirim_respon_json(send, 502, {"detail": f"Gagal menghubungi server Midtrans: {galat_cek}"})
+            return
 
     if metode_http == "POST" and jalur_url == "/api/transactions/midtrans-webhook":
         mentah = await baca_isi_request(receive)

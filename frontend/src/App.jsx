@@ -729,31 +729,49 @@ export default function App() {
       });
       const hasil = await respon.json();
       if (respon.ok) {
-        if (hasil.mode === 'live_sandbox' && window.snap && typeof window.snap.pay === 'function') {
-          setTampilModalUpgrade(false);
-          window.snap.pay(hasil.snap_token, {
-            onSuccess: (resSnap) => {
-              selesaikanVerifikasiMidtrans(hasil.order_id, 'settlement', resSnap?.payment_type || hasil.payment_type);
-            },
-            onPending: (resSnap) => {
-              selesaikanVerifikasiMidtrans(hasil.order_id, 'pending', resSnap?.payment_type || hasil.payment_type);
-            },
-            onError: () => {
-              selesaikanVerifikasiMidtrans(hasil.order_id, 'failed', hasil.payment_type);
-            },
-            onClose: () => {
-              tampilkanNotifikasi(`Transaksi ${hasil.order_id} menunggu pembayaran (Pending)`);
-            },
-          });
-        } else {
-          setDataSnapMidtrans(hasil);
-        }
+        setDataSnapMidtrans(hasil);
       } else {
-        tampilkanNotifikasi(hasil.detail || 'Gagal membuat token Midtrans Snap');
+        tampilkanNotifikasi(hasil.detail || 'Gagal membuat transaksi Midtrans');
       }
     } catch (galat) {
       console.error(galat);
       tampilkanNotifikasi('Gagal menghubungi gateway pembayaran');
+    } finally {
+      setSedangUpgrade(false);
+    }
+  };
+
+  const cekStatusMidtrans = async (orderId) => {
+    setSedangUpgrade(true);
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/transactions/check-status`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenSesi}`,
+        },
+        body: JSON.stringify({ order_id: orderId }),
+      });
+      const hasil = await respon.json();
+      if (respon.ok) {
+        if (hasil.payment_status === 'success' || hasil.payment_status === 'settlement') {
+          setDataSnapMidtrans(null);
+          setTampilModalUpgrade(false);
+          muatProfilPengguna();
+          if (dataPengguna?.role === 'admin') {
+            muatTransaksiAdmin(filterStatusTransaksi);
+            muatStatistikAdmin();
+          }
+          tampilkanNotifikasi(`Pembayaran Midtrans terverifikasi! Akun aktif Premium (${hasil.order_id})`);
+        } else {
+          tampilkanNotifikasi(`Status di Midtrans masih: ${hasil.payment_status}. Silakan selesaikan Scan QR / Bayar terlebih dahulu.`);
+        }
+      } else {
+        tampilkanNotifikasi(hasil.detail || 'Gagal mengecek status ke Midtrans');
+      }
+    } catch (galat) {
+      console.error(galat);
+      tampilkanNotifikasi('Gagal menghubungi server pembayaran');
     } finally {
       setSedangUpgrade(false);
     }
@@ -3137,14 +3155,27 @@ export default function App() {
                       </div>
                     </div>
 
-                    {dataSnapMidtrans.mode === 'sandbox_simulator' && (
+                    {dataSnapMidtrans.is_official_qr ? (
+                      <div className="rounded-lg bg-emerald-50/80 border border-emerald-200/80 p-2 text-left text-[11px] text-emerald-800 space-y-0.5">
+                        <p className="font-semibold text-emerald-900 flex items-center gap-1">
+                          <CheckCircle2 className="size-3.5 text-emerald-600 shrink-0" />
+                          <span>QRIS Resmi Midtrans Sandbox Siap Dipindai</span>
+                        </p>
+                        <p className="text-[10px] leading-relaxed text-emerald-700">
+                          Klik <strong>Salin URL QR</strong> lalu tempel di <code>simulator.sandbox.midtrans.com</code> dan tekan <strong>Scan QR</strong>. Setelah bayar di simulator, klik tombol <strong>Cek Status Pembayaran (Midtrans)</strong> di bawah.
+                        </p>
+                      </div>
+                    ) : (
                       <div className="rounded-lg bg-amber-50/80 border border-amber-200/80 p-2 text-left text-[11px] text-amber-800 space-y-1">
                         <p className="font-semibold text-amber-900 flex items-center gap-1">
                           <AlertCircle className="size-3.5 text-amber-600 shrink-0" />
                           <span>Pemberitahuan Simulator Midtrans</span>
                         </p>
                         <p className="text-[10px] leading-relaxed text-amber-700">
-                          Situs web <code>simulator.sandbox.midtrans.com</code> hanya mengenali QR dari transaksi yang terdaftar di cloud Midtrans menggunakan Server Key Sandbox terdaftar. Jika menggunakan mode bawaan (offline), silakan gunakan tombol langsung <strong>"Simulasikan Pembayaran Sukses (Settlement)"</strong> di bawah.
+                          {dataSnapMidtrans.midtrans_error
+                            ? `Gagal terhubung ke Midtrans Cloud (${dataSnapMidtrans.midtrans_error}). URL QR lokal tidak dapat dibaca oleh simulator.sandbox.midtrans.com.`
+                            : 'Situs web simulator.sandbox.midtrans.com hanya mengenali QR dari transaksi yang terdaftar di cloud Midtrans menggunakan Server Key Sandbox terdaftar.'}{' '}
+                          Gunakan tombol <strong>"Simulasikan Pembayaran Sukses (Settlement)"</strong> di bawah untuk uji coba lokal.
                         </p>
                       </div>
                     )}
@@ -3185,6 +3216,18 @@ export default function App() {
                 )}
 
                 <div className="flex flex-col gap-2 pt-1">
+                  {dataSnapMidtrans.mode === 'live_sandbox' && (
+                    <button
+                      type="button"
+                      disabled={sedangUpgrade}
+                      onClick={() => cekStatusMidtrans(dataSnapMidtrans.order_id)}
+                      className="w-full py-2.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold cursor-pointer shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`size-3.5 ${sedangUpgrade ? 'animate-spin' : ''}`} />
+                      <span>Cek Status Pembayaran (Midtrans)</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     disabled={sedangUpgrade}
