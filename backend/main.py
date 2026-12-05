@@ -15,6 +15,12 @@ import urllib.error
 import yt_dlp
 import imageio_ffmpeg
 from viral_engine import DURASI_KLIP_WAJIB, pilih_segmen_viral_40_detik
+from speaker_tracker import (
+    LEBAR_PORTRAIT,
+    TINGGI_PORTRAIT,
+    cek_ketersediaan_tracker,
+    reframe_portrait_active_speaker,
+)
 
 VERSI_APLIKASI = "0.5.0-50percent"
 
@@ -22,8 +28,10 @@ FOLDER_UTAMA = os.path.dirname(os.path.abspath(__file__))
 LOKASI_DB = os.path.join(FOLDER_UTAMA, "smartcut.db")
 FOLDER_KLIP = os.path.join(FOLDER_UTAMA, "storage", "clips")
 FOLDER_SEMENTARA = os.path.join(FOLDER_UTAMA, "storage", "temp")
+FOLDER_MODEL_AI = os.path.join(FOLDER_UTAMA, "storage", "models")
 os.makedirs(FOLDER_KLIP, exist_ok=True)
 os.makedirs(FOLDER_SEMENTARA, exist_ok=True)
+os.makedirs(FOLDER_MODEL_AI, exist_ok=True)
 
 PATH_FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 
@@ -357,56 +365,73 @@ def hitung_segmen_ramai(kode_video: str, durasi_total: int, judul_video: str, te
     )
 
 
-def potong_video_vertikal(
-    kode_video: str,
-    tautan_youtube: str,
-    lokasi_keluaran: str,
-    detik_mulai: float | int,
-    durasi_potong: int,
-    pakai_watermark: bool,
-    tambah_subtitle: bool = False,
-    terjemahkan_id: bool = False,
-    teks_subtitle: str = "",
-) -> tuple[bool, str]:
-    # Kunci paksa durasi tepat 40 detik & format Portrait 9:16 (480x854)
-    durasi_potong = DURASI_KLIP_WAJIB
-    waktu_mulai_presisi = max(0.0, float(detik_mulai))
-    waktu_mulai_str = f"{waktu_mulai_presisi:.2f}"
-    berkas_sementara = os.path.join(FOLDER_SEMENTARA, f"mentah_{kode_video}_{int(time.time())}.mp4")
+def _bersihkan_teks_drawtext(teks: str) -> str:
+    return (
+        teks.replace("[ID] ", "")
+        .replace("\\", "")
+        .replace("'", "")
+        .replace('"', "")
+        .replace(":", "-")
+        .replace("%", "")
+        .replace(",", " ")
+        .replace(";", " ")
+        .replace("\n", " ")
+        .strip()
+    )
 
-    daftar_filter = [
-        "scale=480:854:force_original_aspect_ratio=increase",
-        "crop=480:854",
-        "setsar=1",
-        f"tpad=stop_mode=clone:stop_duration={durasi_potong}",
-    ]
+
+def _susun_filter_overlay_portrait(
+    pakai_watermark: bool,
+    tambah_subtitle: bool,
+    terjemahkan_id: bool,
+    teks_subtitle: str,
+    durasi_potong: int = DURASI_KLIP_WAJIB,
+) -> list[str]:
+    daftar_overlay = []
     if pakai_watermark:
-        daftar_filter.append("drawbox=x=0:y=0:w=480:h=48:color=indigo@0.85:t=fill")
-        daftar_filter.append("drawtext=text='Web SmartCut (Free)':fontcolor=white:fontsize=16:x=16:y=16")
+        daftar_overlay.append(f"drawbox=x=0:y=0:w={LEBAR_PORTRAIT}:h=96:color=indigo@0.85:t=fill")
+        daftar_overlay.append("drawtext=text='Web SmartCut (Free)':fontcolor=white:fontsize=34:x=32:y=30")
 
     if tambah_subtitle and teks_subtitle:
-        cuplikan = (
-            teks_subtitle.replace("[ID] ", "")
-            .replace("'", "")
-            .replace(":", "-")
-            .replace("%", "")
-            .replace("\\", "")
-            .replace("\n", " ")[:65]
-        )
-        label_bahasa = "[ID] " if terjemahkan_id else "[SUB] "
-        teks_sub_bersih = f"{label_bahasa}{cuplikan}"
-        daftar_filter.append("drawbox=y=ih-120:color=black@0.7:width=iw:height=60:t=fill")
-        daftar_filter.append(f"drawtext=text='{teks_sub_bersih}':fontcolor=yellow:fontsize=15:x=(w-text_w)/2:y=h-100")
+        teks_bersih = _bersihkan_teks_drawtext(teks_subtitle)
+        if teks_bersih:
+            label_bahasa = "[ID] " if terjemahkan_id else "[SUB] "
+            daftar_kata = teks_bersih.split()
+            jumlah_segmen = min(4, max(1, (len(daftar_kata) + 8) // 9))
+            daftar_overlay.append("drawbox=y=ih-270:color=black@0.72:width=iw:height=130:t=fill")
+            ukuran_per_segmen = max(1, (len(daftar_kata) + jumlah_segmen - 1) // jumlah_segmen)
+            durasi_per_segmen = durasi_potong / float(jumlah_segmen)
 
-    filter_visual = ",".join(daftar_filter)
-    filter_audio = f"apad=whole_dur={durasi_potong},afade=t=out:st={durasi_potong - 0.35:.2f}:d=0.35"
+            for idx in range(jumlah_segmen):
+                potongan_kata = daftar_kata[idx * ukuran_per_segmen : (idx + 1) * ukuran_per_segmen]
+                if not potongan_kata:
+                    continue
+                baris_teks = f"{label_bahasa}{' '.join(potongan_kata)}"[:58]
+                t_awal = idx * durasi_per_segmen
+                t_akhir = durasi_potong if idx == jumlah_segmen - 1 else (idx + 1) * durasi_per_segmen
+                daftar_overlay.append(
+                    f"drawtext=text='{baris_teks}':fontcolor=yellow:fontsize=30:"
+                    f"x=(w-text_w)/2:y=h-220:enable='between(t\\,{t_awal:.2f}\\,{t_akhir:.2f})'"
+                )
+    return daftar_overlay
+
+
+def _ekstrak_segmen_landscape_40s(
+    tautan_youtube: str,
+    lokasi_mentah: str,
+    waktu_mulai_presisi: float,
+    durasi_potong: int,
+) -> bool:
+    waktu_mulai_str = f"{waktu_mulai_presisi:.2f}"
+    filter_v_mentah = f"setsar=1,tpad=stop_mode=clone:stop_duration={durasi_potong}"
+    filter_a_mentah = f"apad=whole_dur={durasi_potong},afade=t=out:st={durasi_potong - 0.35:.2f}:d=0.35"
 
     try:
         opsi_stream = {
             "format": (
-                "bestvideo[height<=480][ext=mp4]+bestaudio[format_note*=original][ext=m4a]/"
-                "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/"
-                "bestvideo[height<=480]+bestaudio/best"
+                "bestvideo[height<=1080][ext=mp4]+bestaudio[format_note*=original][ext=m4a]/"
+                "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/"
+                "bestvideo[height<=1080]+bestaudio/best"
             ),
             "quiet": True,
             "no_warnings": True,
@@ -419,7 +444,7 @@ def potong_video_vertikal(
             if format_terpilih and len(format_terpilih) >= 2:
                 stream_video = format_terpilih[0].get("url")
                 stream_audio = format_terpilih[1].get("url")
-                perintah_ffmpeg = [
+                perintah = [
                     PATH_FFMPEG,
                     "-y",
                     "-ss",
@@ -436,16 +461,18 @@ def potong_video_vertikal(
                     "0:v:0",
                     "-map",
                     "1:a:0",
+                    "-r",
+                    "25",
                     "-vf",
-                    filter_visual,
+                    filter_v_mentah,
                     "-af",
-                    filter_audio,
+                    filter_a_mentah,
                     "-c:v",
                     "libx264",
                     "-preset",
                     "ultrafast",
                     "-crf",
-                    "25",
+                    "21",
                     "-pix_fmt",
                     "yuv420p",
                     "-c:a",
@@ -454,16 +481,14 @@ def potong_video_vertikal(
                     "128k",
                     "-ac",
                     "2",
-                    "-movflags",
-                    "+faststart",
-                    lokasi_keluaran,
+                    lokasi_mentah,
                 ]
-                hasil_proses = subprocess.run(perintah_ffmpeg, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
-                if hasil_proses.returncode == 0 and os.path.exists(lokasi_keluaran) and os.path.getsize(lokasi_keluaran) > 20000:
-                    return True, "Sukses memotong video & audio asli YouTube Portrait 9:16 (40 Detik)"
+                hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=100)
+                if hasil.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
+                    return True
             elif info_stream.get("url"):
                 stream_tunggal = info_stream.get("url")
-                perintah_ffmpeg = [
+                perintah = [
                     PATH_FFMPEG,
                     "-y",
                     "-ss",
@@ -472,16 +497,18 @@ def potong_video_vertikal(
                     stream_tunggal,
                     "-t",
                     str(durasi_potong),
+                    "-r",
+                    "25",
                     "-vf",
-                    filter_visual,
+                    filter_v_mentah,
                     "-af",
-                    filter_audio,
+                    filter_a_mentah,
                     "-c:v",
                     "libx264",
                     "-preset",
                     "ultrafast",
                     "-crf",
-                    "25",
+                    "21",
                     "-pix_fmt",
                     "yuv420p",
                     "-c:a",
@@ -490,21 +517,20 @@ def potong_video_vertikal(
                     "128k",
                     "-ac",
                     "2",
-                    "-movflags",
-                    "+faststart",
-                    lokasi_keluaran,
+                    lokasi_mentah,
                 ]
-                hasil_proses = subprocess.run(perintah_ffmpeg, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
-                if hasil_proses.returncode == 0 and os.path.exists(lokasi_keluaran) and os.path.getsize(lokasi_keluaran) > 20000:
-                    return True, "Sukses memotong video & audio asli YouTube Portrait 9:16 (40 Detik)"
+                hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=100)
+                if hasil.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
+                    return True
     except Exception:
         pass
 
+    berkas_unduh = f"{lokasi_mentah}.dl.mp4"
     try:
         opsi_rentang = {
-            "format": "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best",
+            "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best",
             "merge_output_format": "mp4",
-            "outtmpl": berkas_sementara,
+            "outtmpl": berkas_unduh,
             "quiet": True,
             "no_warnings": True,
             "ffmpeg_location": PATH_FFMPEG,
@@ -515,43 +541,140 @@ def potong_video_vertikal(
         with yt_dlp.YoutubeDL(opsi_rentang) as pengekstrak:
             pengekstrak.download([tautan_youtube])
 
-        if os.path.exists(berkas_sementara) and os.path.getsize(berkas_sementara) > 10000:
-            perintah_cadangan = [
+        if os.path.exists(berkas_unduh) and os.path.getsize(berkas_unduh) > 10000:
+            perintah_norm = [
                 PATH_FFMPEG,
                 "-y",
                 "-i",
-                berkas_sementara,
+                berkas_unduh,
                 "-t",
                 str(durasi_potong),
+                "-r",
+                "25",
                 "-vf",
-                filter_visual,
+                filter_v_mentah,
                 "-af",
-                filter_audio,
+                filter_a_mentah,
                 "-c:v",
                 "libx264",
                 "-preset",
                 "ultrafast",
                 "-crf",
-                "25",
+                "21",
                 "-pix_fmt",
                 "yuv420p",
                 "-c:a",
                 "aac",
                 "-b:a",
                 "128k",
-                "-movflags",
-                "+faststart",
-                lokasi_keluaran,
+                "-ac",
+                "2",
+                lokasi_mentah,
             ]
-            hasil_cadangan = subprocess.run(perintah_cadangan, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+            hasil_norm = subprocess.run(perintah_norm, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=100)
+            if hasil_norm.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
+                return True
+    except Exception:
+        pass
+    finally:
+        if os.path.exists(berkas_unduh):
             try:
-                os.remove(berkas_sementara)
+                os.remove(berkas_unduh)
             except Exception:
                 pass
-            if hasil_cadangan.returncode == 0 and os.path.exists(lokasi_keluaran) and os.path.getsize(lokasi_keluaran) > 20000:
-                return True, "Sukses memotong segmen YouTube Portrait 9:16 (40 Detik) via yt-dlp & FFMPEG"
+    return False
+
+
+def potong_video_vertikal(
+    kode_video: str,
+    tautan_youtube: str,
+    lokasi_keluaran: str,
+    detik_mulai: float | int,
+    durasi_potong: int,
+    pakai_watermark: bool,
+    tambah_subtitle: bool = False,
+    terjemahkan_id: bool = False,
+    teks_subtitle: str = "",
+) -> tuple[bool, str]:
+    # Kunci paksa durasi tepat 40 detik & format Portrait 9:16 Full HD (1080x1920)
+    durasi_potong = DURASI_KLIP_WAJIB
+    waktu_mulai_presisi = max(0.0, float(detik_mulai))
+    berkas_landscape_40s = os.path.join(
+        FOLDER_SEMENTARA, f"landscape40s_{kode_video}_{int(time.time() * 1000)}.mp4"
+    )
+
+    daftar_overlay = _susun_filter_overlay_portrait(
+        pakai_watermark=pakai_watermark,
+        tambah_subtitle=tambah_subtitle,
+        terjemahkan_id=terjemahkan_id,
+        teks_subtitle=teks_subtitle,
+        durasi_potong=durasi_potong,
+    )
+    filter_overlay_str = ",".join(daftar_overlay)
+
+    try:
+        ekstrak_ok = _ekstrak_segmen_landscape_40s(
+            tautan_youtube=tautan_youtube,
+            lokasi_mentah=berkas_landscape_40s,
+            waktu_mulai_presisi=waktu_mulai_presisi,
+            durasi_potong=durasi_potong,
+        )
+        if not ekstrak_ok:
+            return False, "Gagal mengekstrak segmen sumber 40 detik dari YouTube."
+
+        tracker_siap, _ = cek_ketersediaan_tracker()
+        if tracker_siap:
+            berhasil_ai, pesan_ai = reframe_portrait_active_speaker(
+                jalur_input_mp4=berkas_landscape_40s,
+                jalur_output_mp4=lokasi_keluaran,
+                path_ffmpeg=PATH_FFMPEG,
+                durasi_detik=durasi_potong,
+                filter_overlay_tambahan=filter_overlay_str,
+                folder_model=FOLDER_MODEL_AI,
+            )
+            if berhasil_ai:
+                return True, pesan_ai
+
+        # Fallback aman: Center Crop 9:16 (1080x1920) dengan audio asli tersinkronisasi penuh
+        daftar_filter_center = [
+            f"scale={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}:force_original_aspect_ratio=increase",
+            f"crop={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}",
+            "setsar=1",
+        ] + daftar_overlay
+        perintah_center = [
+            PATH_FFMPEG,
+            "-y",
+            "-i",
+            berkas_landscape_40s,
+            "-t",
+            str(durasi_potong),
+            "-vf",
+            ",".join(daftar_filter_center),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "copy",
+            "-movflags",
+            "+faststart",
+            lokasi_keluaran,
+        ]
+        hasil_center = subprocess.run(perintah_center, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=100)
+        if hasil_center.returncode == 0 and os.path.exists(lokasi_keluaran) and os.path.getsize(lokasi_keluaran) > 20000:
+            return True, "Sukses memotong segmen Portrait 9:16 (1080x1920 · Center Crop Fallback)"
     except Exception as galat:
-        return False, f"Gagal mengekstrak stream YouTube: {str(galat)[:200]}"
+        return False, f"Gagal merender klip Portrait 9:16: {str(galat)[:200]}"
+    finally:
+        if os.path.exists(berkas_landscape_40s):
+            try:
+                os.remove(berkas_landscape_40s)
+            except Exception:
+                pass
 
     return False, "Gagal merender video dari YouTube."
 
@@ -614,11 +737,16 @@ def proses_klip_latar_belakang(
         if berhasil:
             kursor.execute(
                 "INSERT INTO process_logs (clip_id, process_type, status, execution_time_ms) VALUES (?, ?, ?, ?)",
-                (id_klip, "2. Ekstraksi Audio/Video YouTube (yt-dlp)", "Success", durasi_ms_2 // 2),
+                (id_klip, "2. Ekstraksi Segmen Landscape 40s & Sinkronisasi Audio (yt-dlp)", "Success", durasi_ms_2 // 2),
             )
             kursor.execute(
                 "INSERT INTO process_logs (clip_id, process_type, status, execution_time_ms) VALUES (?, ?, ?, ?)",
-                (id_klip, "3. Crop 9:16 & Render Audio AAC (FFMPEG)", "Success", durasi_ms_2 - (durasi_ms_2 // 2)),
+                (
+                    id_klip,
+                    f"3. Auto-Reframing 9:16 (1080x1920) & Render MP4 [{pesan_status[:72]}]",
+                    "Success",
+                    durasi_ms_2 - (durasi_ms_2 // 2),
+                ),
             )
             kursor.execute(
                 """

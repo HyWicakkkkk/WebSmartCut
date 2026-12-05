@@ -5,3 +5,6 @@ PyJWT==2.9.0
 yt-dlp
 imageio-ffmpeg
 requests==2.32.3
+numpy>=1.26.0
+opencv-python>=4.9.0
+mediapipe>=0.10.14
