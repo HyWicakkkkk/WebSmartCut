@@ -84,7 +84,7 @@ export default function App() {
   const [infoVideo, setInfoVideo] = useState(null);
   const [pesanGalatTautan, setPesanGalatTautan] = useState('');
   const [aspekRasio, setAspekRasio] = useState('9:16'); // '9:16' | '16:9'
-  const [pakaiSubtitle, setPakaiSubtitle] = useState(true);
+  const [pakaiSubtitle, setPakaiSubtitle] = useState(false);
   const [terjemahIndonesia, setTerjemahIndonesia] = useState(false);
   const [gayaSubtitle, setGayaSubtitle] = useState('bold'); // 'clean' | 'bold' | 'karaoke'
   const [waktuMulai, setWaktuMulai] = useState(0);
@@ -648,8 +648,8 @@ export default function App() {
         },
         body: JSON.stringify({
           youtube_url: tautanYoutube,
-          add_subtitle: pakaiSubtitle,
-          translate_id: terjemahIndonesia,
+          add_subtitle: dataPengguna?.account_status !== 'Free' && pakaiSubtitle,
+          translate_id: dataPengguna?.account_status !== 'Free' && pakaiSubtitle && terjemahIndonesia,
           aspect_ratio: aspekRasio,
           subtitle_style: gayaSubtitle,
         }),
@@ -673,46 +673,6 @@ export default function App() {
     } catch (galat) {
       setSedangMemproses(false);
       setPesanGalatTautan('Gagal menghubungi server backend.');
-    }
-  };
-
-  const selesaikanVerifikasiMidtrans = async (orderId, statusTx = 'settlement', tipeBayar = 'QRIS (Midtrans Sandbox)') => {
-    setSedangUpgrade(true);
-    try {
-      const respon = await fetch(`${ALAMAT_SERVER}/api/transactions/verify-payment`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${tokenSesi}`,
-        },
-        body: JSON.stringify({
-          order_id: orderId,
-          transaction_status: statusTx,
-          payment_type: tipeBayar,
-        }),
-      });
-      const hasil = await respon.json();
-      if (respon.ok) {
-        setDataSnapMidtrans(null);
-        setTampilModalUpgrade(false);
-        muatProfilPengguna();
-        if (dataPengguna?.role === 'admin') {
-          muatTransaksiAdmin(filterStatusTransaksi);
-          muatStatistikAdmin();
-        }
-        if (hasil.payment_status === 'success') {
-          tampilkanNotifikasi(`Pembayaran Midtrans berhasil! Akun aktif Premium (${hasil.order_id})`);
-        } else {
-          tampilkanNotifikasi(`Transaksi tercatat dengan status: ${hasil.payment_status} (${hasil.order_id})`);
-        }
-      } else {
-        tampilkanNotifikasi(hasil.detail || 'Gagal memverifikasi pembayaran Midtrans');
-      }
-    } catch (galat) {
-      console.error(galat);
-      tampilkanNotifikasi('Gagal menghubungi server pembayaran');
-    } finally {
-      setSedangUpgrade(false);
     }
   };
 
@@ -1096,6 +1056,7 @@ export default function App() {
                 </button>
               </li>
 
+              {apakahAdmin && (
               <li>
                 <button
                   type="button"
@@ -1114,6 +1075,7 @@ export default function App() {
                   {!sidebarCollapsed && <span>Overview</span>}
                 </button>
               </li>
+              )}
             </ul>
           </div>
 
@@ -1596,14 +1558,26 @@ export default function App() {
                     <div className="space-y-3 pt-2 border-t border-zinc-100">
                       <div className="flex items-center justify-between">
                         <div>
-                          <p className="text-xs font-medium text-zinc-800">Auto Subtitle</p>
+                          <p className="text-xs font-medium text-zinc-800">
+                            Auto Subtitle
+                            {apakahFree && (
+                              <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-800">
+                                Khusus Premium
+                              </span>
+                            )}
+                          </p>
                           <p className="text-[10px] text-zinc-400">Deteksi suara ke teks otomatis</p>
                         </div>
                         <button
                           type="button"
                           role="switch"
-                          onClick={() => setPakaiSubtitle(!pakaiSubtitle)}
-                          className={`relative h-5 w-9 rounded-full transition-colors ${
+                          onClick={() => {
+                            setPakaiSubtitle(!pakaiSubtitle);
+                            if (pakaiSubtitle) setTerjemahIndonesia(false);
+                          }}
+                          disabled={apakahFree}
+                          aria-disabled={apakahFree}
+                          className={`relative h-5 w-9 rounded-full transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                             pakaiSubtitle ? 'bg-[#004D3E]' : 'bg-zinc-200'
                           }`}
                         >
@@ -1617,14 +1591,23 @@ export default function App() {
 
                       <div className="flex items-center justify-between">
                         <div>
-                          <p className="text-xs font-medium text-zinc-800">Terjemah Bahasa Indonesia</p>
+                          <p className="text-xs font-medium text-zinc-800">
+                            Terjemah Bahasa Indonesia
+                            {apakahFree && (
+                              <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-800">
+                                Khusus Premium
+                              </span>
+                            )}
+                          </p>
                           <p className="text-[10px] text-zinc-400">Terjemahkan audio asing ke ID</p>
                         </div>
                         <button
                           type="button"
                           role="switch"
                           onClick={() => setTerjemahIndonesia(!terjemahIndonesia)}
-                          className={`relative h-5 w-9 rounded-full transition-colors ${
+                          disabled={apakahFree || !pakaiSubtitle}
+                          aria-disabled={apakahFree || !pakaiSubtitle}
+                          className={`relative h-5 w-9 rounded-full transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                             terjemahIndonesia ? 'bg-[#004D3E]' : 'bg-zinc-200'
                           }`}
                         >
@@ -1670,7 +1653,7 @@ export default function App() {
           {/* ========================================================================= */}
           {/* TAB 2: OVERVIEW ANALYTICS (ALA V0)                                        */}
           {/* ========================================================================= */}
-          {tabAktif === 'overview' && (
+          {tabAktif === 'overview' && apakahAdmin && (
             <div className="max-w-6xl mx-auto space-y-6">
               <div>
                 <h2 className="font-heading text-lg font-bold text-zinc-900">Workspace Overview</h2>

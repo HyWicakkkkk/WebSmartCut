@@ -586,6 +586,9 @@ def proses_klip_latar_belakang(
     tambah_subtitle: bool,
     terjemahkan_id: bool,
 ):
+    # FR-09, UC-07, UC-08: subtitle hanya untuk Premium; terjemahan wajib bergantung pada subtitle.
+    tambah_subtitle = bool(tambah_subtitle) and not apakah_akun_free
+    terjemahkan_id = bool(terjemahkan_id) and tambah_subtitle
     koneksi = buka_koneksi_db()
     kursor = koneksi.cursor()
     try:
@@ -712,7 +715,6 @@ SPESIFIKASI_OPENAPI = {
         "/api/videos/create-clip": {"post": {"summary": "Pemrosesan Klip Video Vertikal 9:16"}},
         "/api/videos/my-clips": {"get": {"summary": "Daftar Riwayat Klip Pengguna"}},
         "/api/videos/download/{clip_id}": {"get": {"summary": "Unduh Berkas Video MP4"}},
-        "/api/transactions/simulate-upgrade": {"post": {"summary": "Simulasi Upgrade Akun ke Premium"}},
         "/api/admin/stats": {"get": {"summary": "Dashboard Statistik Sistem (Admin Only - UC-09)"}},
         "/api/admin/users": {"get": {"summary": "Daftar Pengguna Terpaginasi & Pencarian (Admin Only - UC-10)"}},
         "/api/admin/users/{user_id}/status": {"patch": {"summary": "Ubah Status Akun Free/Premium & Aktif/Banned (Admin Only - UC-11 & UC-12)"}},
@@ -1263,7 +1265,10 @@ def selesaikan_pembayaran_midtrans(
     payment_type: str = "QRIS (Midtrans Sandbox)",
     status_code: str = "200",
     signature_key: str = None,
+    diverifikasi_midtrans: bool = False,
 ):
+    # diverifikasi_midtrans=True hanya boleh diberikan oleh pemanggil internal yang sudah
+    # memeriksa status transaksi langsung ke server Midtrans (server-to-server, Server Key).
     koneksi = buka_koneksi_db()
     kursor = koneksi.cursor()
     kursor.execute("SELECT * FROM transactions WHERE order_id = ?", (order_id,))
@@ -1276,9 +1281,10 @@ def selesaikan_pembayaran_midtrans(
     gross_str = f"{int(float(data_tx['amount']))}.00"
     signature_valid = hitung_signature_midtrans(order_id, str(status_code), gross_str)
 
-    if signature_key and signature_key != signature_valid:
-        koneksi.close()
-        return None, (403, {"detail": "Signature key Midtrans tidak valid"})
+    if not diverifikasi_midtrans:
+        if not signature_key or not hmac.compare_digest(str(signature_key), signature_valid):
+            koneksi.close()
+            return None, (403, {"detail": "Signature key Midtrans tidak valid"})
 
     st_bersih = (transaction_status or "settlement").lower()
     if st_bersih in ("capture", "settlement", "success"):
@@ -1662,6 +1668,8 @@ async def app(scope, receive, send):
             return
 
         apakah_free = data_pengguna["account_status"] == "Free"
+        opsi_subtitle = opsi_subtitle and not apakah_free
+        opsi_terjemah = opsi_terjemah and opsi_subtitle
         if apakah_free and int(data_pengguna["sisa_kuota"]) <= 0:
             await kirim_respon_json(
                 send,
@@ -1885,28 +1893,14 @@ async def app(scope, receive, send):
         await kirim_respon_json(send, 200, hasil_snap)
         return
 
-    if metode_http == "POST" and jalur_url == "/api/transactions/verify-payment":
-        data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)
-        if galat_auth:
-            await kirim_respon_json(send, galat_auth[0], galat_auth[1])
-            return
-        mentah = await baca_isi_request(receive)
-        muatan = json.loads(mentah.decode("utf-8") or "{}")
-        kode_pesanan = (muatan.get("order_id") or "").strip()
-        if not kode_pesanan:
-            await kirim_respon_json(send, 400, {"detail": "order_id wajib diisi"})
-            return
-        status_tx = muatan.get("transaction_status", "settlement")
-        tipe_bayar = muatan.get("payment_type", "QRIS (Midtrans Sandbox)")
-        hasil_verifikasi, galat_verif = selesaikan_pembayaran_midtrans(
-            order_id=kode_pesanan,
-            transaction_status=status_tx,
-            payment_type=tipe_bayar,
+    if metode_http == "POST" and jalur_url in ("/api/transactions/verify-payment", "/api/transactions/simulate-upgrade"):
+        # NFR-03: status Premium hanya boleh berubah lewat webhook bertanda tangan SHA-512 atau
+        # pengecekan server-to-server ke Midtrans (/api/transactions/check-status).
+        await kirim_respon_json(
+            send,
+            403,
+            {"detail": "Endpoint dinonaktifkan. Upgrade Premium hanya valid melalui pembayaran Midtrans yang terverifikasi."},
         )
-        if galat_verif:
-            await kirim_respon_json(send, galat_verif[0], galat_verif[1])
-            return
-        await kirim_respon_json(send, 200, hasil_verifikasi)
         return
 
     if metode_http == "POST" and jalur_url == "/api/transactions/check-status":
@@ -1942,6 +1936,7 @@ async def app(scope, receive, send):
                     order_id=kode_pesanan,
                     transaction_status="settlement",
                     payment_type=data_status.get("payment_type", "QRIS (Midtrans Sandbox)"),
+                    diverifikasi_midtrans=True,
                 )
                 if galat_verif:
                     await kirim_respon_json(send, galat_verif[0], galat_verif[1])
@@ -1984,20 +1979,6 @@ async def app(scope, receive, send):
             await kirim_respon_json(send, galat_wh[0], galat_wh[1])
             return
         await kirim_respon_json(send, 200, hasil_webhook)
-        return
-
-    if metode_http == "POST" and jalur_url == "/api/transactions/simulate-upgrade":
-        data_pengguna, galat_auth = cek_otorisasi_pengguna(kamus_header)
-        if galat_auth:
-            await kirim_respon_json(send, galat_auth[0], galat_auth[1])
-            return
-        hasil_snap = buat_transaksi_midtrans_snap(data_pengguna, metode_pembayaran="QRIS")
-        hasil_verifikasi, _ = selesaikan_pembayaran_midtrans(
-            order_id=hasil_snap["order_id"],
-            transaction_status="settlement",
-            payment_type="QRIS (Midtrans Sandbox)",
-        )
-        await kirim_respon_json(send, 200, hasil_verifikasi)
         return
 
     if metode_http == "GET" and jalur_url == "/api/admin/stats":
