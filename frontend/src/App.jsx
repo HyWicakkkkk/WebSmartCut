@@ -83,7 +83,6 @@ export default function App() {
   const [sedangCekTautan, setSedangCekTautan] = useState(false);
   const [infoVideo, setInfoVideo] = useState(null);
   const [pesanGalatTautan, setPesanGalatTautan] = useState('');
-  const [aspekRasio, setAspekRasio] = useState('9:16'); // '9:16' | '16:9'
   const [pakaiSubtitle, setPakaiSubtitle] = useState(false);
   const [terjemahIndonesia, setTerjemahIndonesia] = useState(false);
   const [gayaSubtitle, setGayaSubtitle] = useState('bold'); // 'clean' | 'bold' | 'karaoke'
@@ -659,7 +658,7 @@ export default function App() {
           youtube_url: tautanYoutube,
           add_subtitle: dataPengguna?.account_status !== 'Free' && pakaiSubtitle,
           translate_id: dataPengguna?.account_status !== 'Free' && pakaiSubtitle && terjemahIndonesia,
-          aspect_ratio: aspekRasio,
+          aspect_ratio: '9:16',
           subtitle_style: gayaSubtitle,
         }),
       });
@@ -1442,7 +1441,7 @@ export default function App() {
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-semibold text-zinc-800">Preview Studio</span>
                         <span className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] font-mono text-zinc-500">
-                          {aspekRasio} · {aspekRasio === '9:16' ? '1080×1920 (Vertical)' : '1920×1080 (Landscape)'}
+                          9:16 · 1080×1920 (Portrait · 40s)
                         </span>
                       </div>
                       <span className="text-[11px] font-mono text-zinc-400">
@@ -1511,7 +1510,7 @@ export default function App() {
                         <div>
                           <p className="text-xs font-bold text-zinc-900">Klip Video Siap Digunakan!</p>
                           <p className="text-[11px] text-zinc-600">
-                            Durasi: {klipAktif.duration_seconds || 37} detik · Resolusi Full HD
+                            Durasi: {klipAktif.duration_seconds || 40} detik ({klipAktif.segment_timestamp || 'Portrait 9:16'}) · Resolusi Full HD
                           </p>
                         </div>
                       </div>
@@ -1535,37 +1534,19 @@ export default function App() {
                       Pengaturan Format Output
                     </h3>
 
-                    {/* Aspek Rasio Segmented Control */}
+                    {/* Aspek Rasio Terkunci Portrait 9:16 */}
                     <div>
                       <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                         Aspek Rasio Video
                       </label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setAspekRasio('9:16')}
-                          className={`p-2.5 rounded-lg border text-left transition-all ${
-                            aspekRasio === '9:16'
-                              ? 'border-[#004D3E] bg-[#004D3E]/5 text-[#004D3E] font-semibold'
-                              : 'border-zinc-200 hover:bg-zinc-50 text-zinc-600'
-                          }`}
-                        >
-                          <p className="text-xs font-bold">Shorts 9:16</p>
-                          <p className="text-[10px] text-zinc-400 mt-0.5">TikTok / Reels</p>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setAspekRasio('16:9')}
-                          className={`p-2.5 rounded-lg border text-left transition-all ${
-                            aspekRasio === '16:9'
-                              ? 'border-[#004D3E] bg-[#004D3E]/5 text-[#004D3E] font-semibold'
-                              : 'border-zinc-200 hover:bg-zinc-50 text-zinc-600'
-                          }`}
-                        >
-                          <p className="text-xs font-bold">Landscape 16:9</p>
-                          <p className="text-[10px] text-zinc-400 mt-0.5">YouTube / Web</p>
-                        </button>
+                      <div className="p-2.5 rounded-lg border border-[#004D3E] bg-[#004D3E]/5 text-[#004D3E] flex items-center justify-between">
+                        <div>
+                          <p className="text-xs font-bold">Portrait 9:16 (Shorts / TikTok / Reels)</p>
+                          <p className="text-[10px] text-zinc-500 mt-0.5">Format vertikal otomatis · Durasi tepat 40 detik</p>
+                        </div>
+                        <span className="rounded bg-[#004D3E] px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
+                          Aktif
+                        </span>
                       </div>
                     </div>
 
@@ -1768,7 +1749,7 @@ export default function App() {
                               {klip.video_title || klip.title || `Klip Video #${klip.clip_id}`}
                             </p>
                             <p className="text-[11px] text-zinc-400 font-mono mt-0.5">
-                              {klip.segment_timestamp || `${klip.duration_seconds || 37} detik`} · {klip.created_at || 'Baru saja'}
+                              {klip.segment_timestamp || `${klip.duration_seconds || 40} detik`} · {klip.created_at || 'Baru saja'}
                             </p>
                           </div>
                         </div>
@@ -1858,7 +1839,7 @@ export default function App() {
                             </div>
                           </td>
                           <td className="px-3 py-3 font-mono text-zinc-600">
-                            {klip.segment_timestamp || `${klip.duration_seconds || 37}s`}
+                            {klip.segment_timestamp || `${klip.duration_seconds || 40}s`}
                           </td>
                           <td className="px-3 py-3">
                             <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">

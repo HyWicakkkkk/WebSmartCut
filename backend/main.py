@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.error
 import yt_dlp
 import imageio_ffmpeg
+from viral_engine import DURASI_KLIP_WAJIB, pilih_segmen_viral_40_detik
 
 VERSI_APLIKASI = "0.5.0-50percent"
 
@@ -110,7 +111,7 @@ def siapkan_tabel_db():
         file_path VARCHAR(255),
         transcript_text TEXT,
         status_process VARCHAR(20) NOT NULL DEFAULT 'Processing',
-        segment_timestamp VARCHAR(50) DEFAULT '00:30 - 01:05 (35 Detik)',
+        segment_timestamp VARCHAR(50) DEFAULT '00:00 - 00:40 (40 Detik)',
         has_watermark INTEGER DEFAULT 1,
         has_subtitle INTEGER DEFAULT 0,
         subtitle_lang VARCHAR(10) DEFAULT 'orig',
@@ -346,88 +347,59 @@ def ambil_info_video_youtube(tautan: str) -> dict:
 
 
 def hitung_segmen_ramai(kode_video: str, durasi_total: int, judul_video: str, terjemahkan_id: bool) -> dict:
-    nilai_unik = sum(ord(karakter) for karakter in kode_video)
-    durasi_potong = 32 + (nilai_unik % 14)
-    titik_awal_heatmap = None
-
-    try:
-        opsi_unduh = {"quiet": True, "no_warnings": True, "skip_download": True, "socket_timeout": 8}
-        with yt_dlp.YoutubeDL(opsi_unduh) as pengekstrak:
-            info_ekstrak = pengekstrak.extract_info(f"https://www.youtube.com/watch?v={kode_video}", download=False)
-            daftar_heatmap = info_ekstrak.get("heatmap")
-            if daftar_heatmap and isinstance(daftar_heatmap, list) and len(daftar_heatmap) > 0:
-                titik_tertinggi = max(daftar_heatmap, key=lambda item: float(item.get("value", 0)))
-                detik_puncak = int(float(titik_tertinggi.get("start_time", 0)))
-                if detik_puncak > 0:
-                    titik_awal_heatmap = max(0, detik_puncak - 5)
-    except Exception:
-        pass
-
-    if titik_awal_heatmap is not None and durasi_total > durasi_potong:
-        detik_mulai = min(titik_awal_heatmap, max(0, durasi_total - durasi_potong))
-        detik_selesai = min(durasi_total, detik_mulai + durasi_potong)
-        durasi_potong = max(15, detik_selesai - detik_mulai)
-    elif durasi_total <= durasi_potong + 10:
-        detik_mulai = 0
-        detik_selesai = max(15, durasi_total)
-        durasi_potong = detik_selesai - detik_mulai
-    else:
-        batas_bawah = max(10, int(durasi_total * 0.15))
-        batas_atas = max(batas_bawah + 1, int(durasi_total * 0.55))
-        detik_mulai = batas_bawah + (nilai_unik % (batas_atas - batas_bawah))
-        detik_selesai = min(durasi_total, detik_mulai + durasi_potong)
-        durasi_potong = detik_selesai - detik_mulai
-
-    label_rentang = f"{format_waktu(detik_mulai)} - {format_waktu(detik_selesai)} ({durasi_potong} Detik)"
-
-    if terjemahkan_id:
-        ringkasan_teks = (
-            f"Segmen diambil pada rentang waktu {format_waktu(detik_mulai)} hingga {format_waktu(detik_selesai)} "
-            f"({durasi_potong} detik) berdasarkan titik retensi tertinggi pada video \"{judul_video}\". "
-            f"Teks terjemahan Bahasa Indonesia telah disinkronkan pada segmen ini."
-        )
-    else:
-        ringkasan_teks = (
-            f"Potongan klip diambil dari menit {format_waktu(detik_mulai)} sampai {format_waktu(detik_selesai)} "
-            f"({durasi_potong} detik) yang teridentifikasi memiliki intensitas pembahasan tertinggi "
-            f"pada video \"{judul_video}\"."
-        )
-
-    return {
-        "start_sec": detik_mulai,
-        "end_sec": detik_selesai,
-        "clip_duration": durasi_potong,
-        "timestamp_str": label_rentang,
-        "transcript": ringkasan_teks,
-    }
+    return pilih_segmen_viral_40_detik(
+        kode_video=kode_video,
+        durasi_total=durasi_total,
+        judul_video=judul_video,
+        terjemahkan_id=terjemahkan_id,
+        path_ffmpeg=PATH_FFMPEG,
+        format_waktu_fn=format_waktu,
+    )
 
 
 def potong_video_vertikal(
     kode_video: str,
     tautan_youtube: str,
     lokasi_keluaran: str,
-    detik_mulai: int,
+    detik_mulai: float | int,
     durasi_potong: int,
     pakai_watermark: bool,
     tambah_subtitle: bool = False,
     terjemahkan_id: bool = False,
     teks_subtitle: str = "",
 ) -> tuple[bool, str]:
+    # Kunci paksa durasi tepat 40 detik & format Portrait 9:16 (480x854)
+    durasi_potong = DURASI_KLIP_WAJIB
+    waktu_mulai_presisi = max(0.0, float(detik_mulai))
+    waktu_mulai_str = f"{waktu_mulai_presisi:.2f}"
     berkas_sementara = os.path.join(FOLDER_SEMENTARA, f"mentah_{kode_video}_{int(time.time())}.mp4")
 
-    daftar_filter = ["scale=480:854:force_original_aspect_ratio=increase", "crop=480:854", "setsar=1"]
+    daftar_filter = [
+        "scale=480:854:force_original_aspect_ratio=increase",
+        "crop=480:854",
+        "setsar=1",
+        f"tpad=stop_mode=clone:stop_duration={durasi_potong}",
+    ]
     if pakai_watermark:
         daftar_filter.append("drawbox=x=0:y=0:w=480:h=48:color=indigo@0.85:t=fill")
         daftar_filter.append("drawtext=text='Web SmartCut (Free)':fontcolor=white:fontsize=16:x=16:y=16")
 
     if tambah_subtitle and teks_subtitle:
-        cuplikan = teks_subtitle.replace("'", "").replace(":", "-").replace("\n", " ")[:65]
+        cuplikan = (
+            teks_subtitle.replace("[ID] ", "")
+            .replace("'", "")
+            .replace(":", "-")
+            .replace("%", "")
+            .replace("\\", "")
+            .replace("\n", " ")[:65]
+        )
         label_bahasa = "[ID] " if terjemahkan_id else "[SUB] "
         teks_sub_bersih = f"{label_bahasa}{cuplikan}"
-        daftar_filter.append(f"drawbox=y=ih-120:color=black@0.7:width=iw:height=60:t=fill")
+        daftar_filter.append("drawbox=y=ih-120:color=black@0.7:width=iw:height=60:t=fill")
         daftar_filter.append(f"drawtext=text='{teks_sub_bersih}':fontcolor=yellow:fontsize=15:x=(w-text_w)/2:y=h-100")
 
     filter_visual = ",".join(daftar_filter)
+    filter_audio = f"apad=whole_dur={durasi_potong},afade=t=out:st={durasi_potong - 0.35:.2f}:d=0.35"
 
     try:
         opsi_stream = {
@@ -451,11 +423,11 @@ def potong_video_vertikal(
                     PATH_FFMPEG,
                     "-y",
                     "-ss",
-                    str(detik_mulai),
+                    waktu_mulai_str,
                     "-i",
                     stream_video,
                     "-ss",
-                    str(detik_mulai),
+                    waktu_mulai_str,
                     "-i",
                     stream_audio,
                     "-t",
@@ -466,6 +438,8 @@ def potong_video_vertikal(
                     "1:a:0",
                     "-vf",
                     filter_visual,
+                    "-af",
+                    filter_audio,
                     "-c:v",
                     "libx264",
                     "-preset",
@@ -486,20 +460,22 @@ def potong_video_vertikal(
                 ]
                 hasil_proses = subprocess.run(perintah_ffmpeg, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
                 if hasil_proses.returncode == 0 and os.path.exists(lokasi_keluaran) and os.path.getsize(lokasi_keluaran) > 20000:
-                    return True, "Sukses memotong video & audio asli YouTube (9:16)"
+                    return True, "Sukses memotong video & audio asli YouTube Portrait 9:16 (40 Detik)"
             elif info_stream.get("url"):
                 stream_tunggal = info_stream.get("url")
                 perintah_ffmpeg = [
                     PATH_FFMPEG,
                     "-y",
                     "-ss",
-                    str(detik_mulai),
+                    waktu_mulai_str,
                     "-i",
                     stream_tunggal,
                     "-t",
                     str(durasi_potong),
                     "-vf",
                     filter_visual,
+                    "-af",
+                    filter_audio,
                     "-c:v",
                     "libx264",
                     "-preset",
@@ -520,7 +496,7 @@ def potong_video_vertikal(
                 ]
                 hasil_proses = subprocess.run(perintah_ffmpeg, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
                 if hasil_proses.returncode == 0 and os.path.exists(lokasi_keluaran) and os.path.getsize(lokasi_keluaran) > 20000:
-                    return True, "Sukses memotong video & audio asli YouTube (9:16)"
+                    return True, "Sukses memotong video & audio asli YouTube Portrait 9:16 (40 Detik)"
     except Exception:
         pass
 
@@ -532,7 +508,9 @@ def potong_video_vertikal(
             "quiet": True,
             "no_warnings": True,
             "ffmpeg_location": PATH_FFMPEG,
-            "download_ranges": yt_dlp.utils.download_range_func(None, [(detik_mulai, detik_mulai + durasi_potong)]),
+            "download_ranges": yt_dlp.utils.download_range_func(
+                None, [(waktu_mulai_presisi, waktu_mulai_presisi + float(durasi_potong) + 1.0)]
+            ),
         }
         with yt_dlp.YoutubeDL(opsi_rentang) as pengekstrak:
             pengekstrak.download([tautan_youtube])
@@ -547,6 +525,8 @@ def potong_video_vertikal(
                 str(durasi_potong),
                 "-vf",
                 filter_visual,
+                "-af",
+                filter_audio,
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -569,7 +549,7 @@ def potong_video_vertikal(
             except Exception:
                 pass
             if hasil_cadangan.returncode == 0 and os.path.exists(lokasi_keluaran) and os.path.getsize(lokasi_keluaran) > 20000:
-                return True, "Sukses memotong segmen YouTube 9:16 via yt-dlp & FFMPEG"
+                return True, "Sukses memotong segmen YouTube Portrait 9:16 (40 Detik) via yt-dlp & FFMPEG"
     except Exception as galat:
         return False, f"Gagal mengekstrak stream YouTube: {str(galat)[:200]}"
 
@@ -601,9 +581,16 @@ def proses_klip_latar_belakang(
         )
         time.sleep(0.4)
         durasi_ms_1 = int((time.time() - waktu_mulai_1) * 1000)
+        sinyal_label = data_segmen.get("signal_source", "Heatmap + Viral Transcript")
+        skor_label = data_segmen.get("viral_score", 0.85)
         kursor.execute(
             "INSERT INTO process_logs (clip_id, process_type, status, execution_time_ms) VALUES (?, ?, ?, ?)",
-            (id_klip, f"1. Deteksi Segmen Potensial ({data_segmen['timestamp_str']})", "Success", durasi_ms_1),
+            (
+                id_klip,
+                f"1. Deteksi Segmen Viral 40s [{sinyal_label} | Skor {skor_label}] ({data_segmen['timestamp_str']})",
+                "Success",
+                durasi_ms_1,
+            ),
         )
         koneksi.commit()
 
@@ -615,8 +602,8 @@ def proses_klip_latar_belakang(
             kode_video=kode_video,
             tautan_youtube=tautan_youtube,
             lokasi_keluaran=lokasi_simpan,
-            detik_mulai=data_segmen["start_sec"],
-            durasi_potong=data_segmen["clip_duration"],
+            detik_mulai=data_segmen.get("exact_start_sec", data_segmen["start_sec"]),
+            durasi_potong=DURASI_KLIP_WAJIB,
             pakai_watermark=apakah_akun_free,
             tambah_subtitle=tambah_subtitle,
             terjemahkan_id=terjemahkan_id,
@@ -699,6 +686,8 @@ def susun_data_klip(koneksi, baris_klip) -> dict:
     )
     daftar_log = [dict(baris) for baris in kursor.fetchall()]
     objek_klip = dict(baris_klip)
+    objek_klip["aspect_ratio"] = "9:16"
+    objek_klip["duration_seconds"] = DURASI_KLIP_WAJIB
     objek_klip["download_url"] = f"/api/videos/download/{objek_klip['clip_id']}" if objek_klip.get("file_path") else None
     objek_klip["logs"] = daftar_log
     return objek_klip
@@ -1712,6 +1701,8 @@ async def app(scope, receive, send):
         tautan_input = muatan.get("youtube_url") or ""
         opsi_subtitle = bool(muatan.get("add_subtitle", False))
         opsi_terjemah = bool(muatan.get("translate_id", False))
+        # Kunci paksa aspek rasio output selalu Portrait 9:16 (abaikan opsi landscape dari klien)
+        rasio_output = "9:16"
 
         apakah_valid, kode_video = validasi_tautan_youtube(tautan_input)
         if not apakah_valid:
@@ -1741,8 +1732,8 @@ async def app(scope, receive, send):
 
         kursor.execute(
             """
-            INSERT INTO video_clips (user_id, youtube_url, video_title, thumbnail_url, status_process, has_watermark, has_subtitle, subtitle_lang)
-            VALUES (?, ?, ?, ?, 'Processing', ?, ?, ?)
+            INSERT INTO video_clips (user_id, youtube_url, video_title, thumbnail_url, status_process, segment_timestamp, has_watermark, has_subtitle, subtitle_lang)
+            VALUES (?, ?, ?, ?, 'Processing', '00:00 - 00:40 (40 Detik)', ?, ?, ?)
             """,
             (
                 data_pengguna["user_id"],
@@ -1759,6 +1750,7 @@ async def app(scope, receive, send):
         kursor.execute("SELECT * FROM video_clips WHERE clip_id = ?", (id_klip_baru,))
         baris_klip = kursor.fetchone()
         data_klip = susun_data_klip(koneksi, baris_klip)
+        data_klip["aspect_ratio"] = rasio_output
         koneksi.close()
 
         pekerja = threading.Thread(
