@@ -423,15 +423,27 @@ def _ekstrak_segmen_landscape_40s(
     durasi_potong: int,
 ) -> bool:
     waktu_mulai_str = f"{waktu_mulai_presisi:.2f}"
-    filter_v_mentah = f"setsar=1,tpad=stop_mode=clone:stop_duration={durasi_potong}"
+    # Skala maks lebar 1280px agar ekstraksi cepat dan tetap tajam untuk crop Portrait 9:16
+    filter_v_mentah = "scale='min(1280,iw)':-2:flags=bilinear,setsar=1"
     filter_a_mentah = f"apad=whole_dur={durasi_potong},afade=t=out:st={durasi_potong - 0.35:.2f}:d=0.35"
+
+    def _bangun_arg_header(fmt_dict: dict) -> list[str]:
+        headers = fmt_dict.get("http_headers") or {}
+        ua = headers.get("User-Agent")
+        arg = []
+        if ua:
+            arg.extend(["-user_agent", ua])
+        baris_hdr = "".join(f"{k}: {v}\r\n" for k, v in headers.items() if k.lower() != "user-agent")
+        if baris_hdr:
+            arg.extend(["-headers", baris_hdr])
+        return arg
 
     try:
         opsi_stream = {
             "format": (
-                "bestvideo[height<=1080][ext=mp4]+bestaudio[format_note*=original][ext=m4a]/"
-                "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/"
-                "bestvideo[height<=1080]+bestaudio/best"
+                "bestvideo[height<=720][ext=mp4]+bestaudio[format_note*=original][ext=m4a]/"
+                "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/"
+                "bestvideo[height<=720]+bestaudio/best"
             ),
             "quiet": True,
             "no_warnings": True,
@@ -444,13 +456,17 @@ def _ekstrak_segmen_landscape_40s(
             if format_terpilih and len(format_terpilih) >= 2:
                 stream_video = format_terpilih[0].get("url")
                 stream_audio = format_terpilih[1].get("url")
+                hdr_v = _bangun_arg_header(format_terpilih[0])
+                hdr_a = _bangun_arg_header(format_terpilih[1])
                 perintah = [
                     PATH_FFMPEG,
                     "-y",
+                    *hdr_v,
                     "-ss",
                     waktu_mulai_str,
                     "-i",
                     stream_video,
+                    *hdr_a,
                     "-ss",
                     waktu_mulai_str,
                     "-i",
@@ -472,7 +488,7 @@ def _ekstrak_segmen_landscape_40s(
                     "-preset",
                     "ultrafast",
                     "-crf",
-                    "21",
+                    "23",
                     "-pix_fmt",
                     "yuv420p",
                     "-c:a",
@@ -483,14 +499,16 @@ def _ekstrak_segmen_landscape_40s(
                     "2",
                     lokasi_mentah,
                 ]
-                hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=100)
+                hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
                 if hasil.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
                     return True
             elif info_stream.get("url"):
                 stream_tunggal = info_stream.get("url")
+                hdr_t = _bangun_arg_header(info_stream)
                 perintah = [
                     PATH_FFMPEG,
                     "-y",
+                    *hdr_t,
                     "-ss",
                     waktu_mulai_str,
                     "-i",
@@ -508,7 +526,7 @@ def _ekstrak_segmen_landscape_40s(
                     "-preset",
                     "ultrafast",
                     "-crf",
-                    "21",
+                    "23",
                     "-pix_fmt",
                     "yuv420p",
                     "-c:a",
@@ -519,7 +537,7 @@ def _ekstrak_segmen_landscape_40s(
                     "2",
                     lokasi_mentah,
                 ]
-                hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=100)
+                hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
                 if hasil.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
                     return True
     except Exception:
@@ -528,7 +546,7 @@ def _ekstrak_segmen_landscape_40s(
     berkas_unduh = f"{lokasi_mentah}.dl.mp4"
     try:
         opsi_rentang = {
-            "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best",
+            "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best",
             "merge_output_format": "mp4",
             "outtmpl": berkas_unduh,
             "quiet": True,
@@ -560,7 +578,7 @@ def _ekstrak_segmen_landscape_40s(
                 "-preset",
                 "ultrafast",
                 "-crf",
-                "21",
+                "23",
                 "-pix_fmt",
                 "yuv420p",
                 "-c:a",
@@ -571,7 +589,7 @@ def _ekstrak_segmen_landscape_40s(
                 "2",
                 lokasi_mentah,
             ]
-            hasil_norm = subprocess.run(perintah_norm, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=100)
+            hasil_norm = subprocess.run(perintah_norm, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
             if hasil_norm.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
                 return True
     except Exception:

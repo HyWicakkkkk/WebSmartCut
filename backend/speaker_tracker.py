@@ -381,6 +381,51 @@ def haluskan_lintasan_kamera(target_per_frame: list[float], fps: float) -> list[
     return lintasan_halus
 
 
+def _bangun_ekspresi_crop_x(
+    lintasan_cx: list[float],
+    fps: float,
+    lebar_src: int,
+    lebar_crop: float,
+    durasi_detik: int,
+    interval_sampel: float = 0.4,
+) -> str:
+    """Bangun ekspresi FFmpeg crop x(t) piecewise-linear tanpa nesting agar evaluasi cepat & bebas jitter."""
+    maks_x = max(0.0, float(lebar_src) - lebar_crop)
+    if maks_x <= 1.0 or not lintasan_cx:
+        return f"{maks_x * 0.5:.1f}"
+
+    def cx_ke_x(cx_norm: float) -> float:
+        return max(0.0, min(maks_x, (cx_norm * lebar_src) - (lebar_crop * 0.5)))
+
+    langkah = max(1, int(round(fps * interval_sampel)))
+    titik = []
+    for idx in range(0, len(lintasan_cx), langkah):
+        titik.append((idx / fps, cx_ke_x(lintasan_cx[idx])))
+    waktu_akhir = max(float(durasi_detik), (len(lintasan_cx) - 1) / fps)
+    if not titik or titik[-1][0] < waktu_akhir - 0.05:
+        titik.append((waktu_akhir, cx_ke_x(lintasan_cx[-1])))
+
+    if len(titik) == 1:
+        return f"{titik[0][1]:.1f}"
+
+    suku = []
+    for i in range(len(titik) - 1):
+        t0, x0 = titik[i]
+        t1, x1 = titik[i + 1]
+        dt = max(0.01, t1 - t0)
+        dx = x1 - x0
+        if abs(dx) < 0.2:
+            seg = f"{x0:.1f}"
+        else:
+            seg = f"({x0:.1f}+({dx:.2f})*(t-{t0:.2f})/{dt:.2f})"
+        # Gunakan gte(t,t0)*lt(t,t1) agar tepat 1 segmen aktif pada setiap timestamp
+        suku.append(f"(gte(t,{t0:.2f})*lt(t,{t1:.2f})*{seg})")
+
+    t_akhir, x_akhir = titik[-1]
+    suku.append(f"(gte(t,{t_akhir:.2f})*{x_akhir:.1f})")
+    return "+".join(suku)
+
+
 def reframe_portrait_active_speaker(
     jalur_input_mp4: str,
     jalur_output_mp4: str,
@@ -395,9 +440,8 @@ def reframe_portrait_active_speaker(
     """
     try:
         import cv2
-        import numpy as np
     except ImportError as galat:
-        return False, f"Pustaka OpenCV/NumPy belum tersedia: {galat}"
+        return False, f"Pustaka OpenCV belum tersedia: {galat}"
 
     cap = cv2.VideoCapture(jalur_input_mp4)
     if not cap.isOpened():
@@ -412,7 +456,8 @@ def reframe_portrait_active_speaker(
         cap.release()
         return False, "Dimensi video sumber tidak valid."
 
-    langkah_deteksi = max(1, int(round(fps / 12.5)))
+    # Pindai ~6.25 fps (250 frame untuk 40s) agar deteksi wajah & MAR cepat namun tetap akurat
+    langkah_deteksi = max(1, int(round(fps / 6.25)))
     detektor = _DetektorWajahMediaPipe(folder_model=folder_model or os.path.dirname(jalur_output_mp4))
     pelacak = PelacakPembicaraAktif(fps_analisis=fps / float(langkah_deteksi))
 
@@ -443,124 +488,62 @@ def reframe_portrait_active_speaker(
 
     lintasan_cx = haluskan_lintasan_kamera(target_mentah_per_frame, fps=fps)
 
-    # Hitung ukuran jendela crop 9:16 pada frame sumber
+    # Hitung ukuran jendela crop 9:16 pada frame sumber (genap agar kompatibel yuv420p)
     rasio_src = lebar_src / float(tinggi_src)
     if rasio_src >= RASIO_PORTRAIT:
-        tinggi_crop = float(tinggi_src)
-        lebar_crop = tinggi_crop * RASIO_PORTRAIT
+        tinggi_crop = tinggi_src - (tinggi_src % 2)
+        lebar_crop = int(round(tinggi_crop * RASIO_PORTRAIT))
+        lebar_crop -= lebar_crop % 2
     else:
-        lebar_crop = float(lebar_src)
-        tinggi_crop = lebar_crop / RASIO_PORTRAIT
+        lebar_crop = lebar_src - (lebar_src % 2)
+        tinggi_crop = int(round(lebar_crop / RASIO_PORTRAIT))
+        tinggi_crop -= tinggi_crop % 2
 
-    y_awal = max(0.0, (tinggi_src - tinggi_crop) * 0.5)
-    skala_x = LEBAR_PORTRAIT / lebar_crop
-    skala_y = TINGGI_PORTRAIT / tinggi_crop
+    y_awal = max(0, (tinggi_src - tinggi_crop) // 2)
+    ekspresi_x = _bangun_ekspresi_crop_x(
+        lintasan_cx=lintasan_cx,
+        fps=fps,
+        lebar_src=lebar_src,
+        lebar_crop=float(lebar_crop),
+        durasi_detik=durasi_detik,
+    )
 
-    # TAHAP 2: Render per-frame sub-pixel crop 1080x1920 + mux audio asli & subtitle via FFmpeg
+    daftar_filter = [
+        f"crop=w={lebar_crop}:h={tinggi_crop}:x='{ekspresi_x}':y={y_awal}",
+        f"scale={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}:flags=bilinear",
+        "setsar=1",
+    ]
+    if filter_overlay_tambahan:
+        daftar_filter.append(filter_overlay_tambahan)
+
+    # TAHAP 2: Render native FFmpeg crop+scale 1080x1920 + audio asli tersinkronisasi penuh
     perintah_ffmpeg = [
         path_ffmpeg,
         "-y",
-        "-f",
-        "rawvideo",
-        "-vcodec",
-        "rawvideo",
-        "-pix_fmt",
-        "bgr24",
-        "-s",
-        f"{LEBAR_PORTRAIT}x{TINGGI_PORTRAIT}",
-        "-r",
-        f"{fps:.4f}",
-        "-i",
-        "pipe:0",
         "-i",
         jalur_input_mp4,
         "-t",
         str(durasi_detik),
-        "-map",
-        "0:v:0",
-        "-map",
-        "1:a:0?",
+        "-vf",
+        ",".join(daftar_filter),
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "23",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "copy",
+        "-movflags",
+        "+faststart",
+        jalur_output_mp4,
     ]
-    if filter_overlay_tambahan:
-        perintah_ffmpeg.extend(["-vf", filter_overlay_tambahan])
 
-    perintah_ffmpeg.extend(
-        [
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-crf",
-            "23",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "128k",
-            "-ac",
-            "2",
-            "-movflags",
-            "+faststart",
-            jalur_output_mp4,
-        ]
-    )
-
-    cap2 = cv2.VideoCapture(jalur_input_mp4)
-    proses_enc = subprocess.Popen(
-        perintah_ffmpeg,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
-
-    try:
-        idx = 0
-        frame_terakhir = None
-        jumlah_target_frame = int(round(fps * durasi_detik))
-        while idx < jumlah_target_frame:
-            ok, frm = cap2.read()
-            if not ok or frm is None:
-                if frame_terakhir is None:
-                    break
-                frm = frame_terakhir.copy()
-            else:
-                frame_terakhir = frm
-
-            cx_norm = lintasan_cx[min(idx, len(lintasan_cx) - 1)]
-            pusat_x_piksel = cx_norm * lebar_src
-            x_awal = max(0.0, min(float(lebar_src) - lebar_crop, pusat_x_piksel - (lebar_crop * 0.5)))
-
-            # Sub-pixel crop + resize langsung ke 1080x1920 agar panning bebas efek tangga 1 piksel
-            matriks = np.array(
-                [
-                    [skala_x, 0.0, -x_awal * skala_x],
-                    [0.0, skala_y, -y_awal * skala_y],
-                ],
-                dtype=np.float32,
-            )
-            frame_portrait = cv2.warpAffine(
-                frm,
-                matriks,
-                (LEBAR_PORTRAIT, TINGGI_PORTRAIT),
-                flags=cv2.INTER_LINEAR,
-                borderMode=cv2.BORDER_REPLICATE,
-            )
-            proses_enc.stdin.write(frame_portrait.tobytes())
-            idx += 1
-    except BrokenPipeError:
-        pass
-    finally:
-        cap2.release()
-        try:
-            if proses_enc.stdin:
-                proses_enc.stdin.close()
-        except Exception:
-            pass
-
-    _, stderr_bytes = proses_enc.communicate(timeout=120)
-    if proses_enc.returncode == 0 and os.path.exists(jalur_output_mp4) and os.path.getsize(jalur_output_mp4) > 20000:
+    hasil = subprocess.run(perintah_ffmpeg, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+    if hasil.returncode == 0 and os.path.exists(jalur_output_mp4) and os.path.getsize(jalur_output_mp4) > 20000:
         return True, f"Active Speaker Reframing 9:16 (1080x1920) sukses [{mode_detektor}]"
 
-    pesan_err = (stderr_bytes or b"").decode("utf-8", errors="ignore")[-200:]
+    pesan_err = (hasil.stderr or b"").decode("utf-8", errors="ignore")[-240:]
     return False, f"Gagal merender Active Speaker 1080x1920: {pesan_err}"
