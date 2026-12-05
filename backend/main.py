@@ -660,7 +660,33 @@ def proses_klip_latar_belakang(
                 "INSERT INTO process_logs (clip_id, process_type, status, error_message, execution_time_ms) VALUES (?, ?, ?, ?, ?)",
                 (id_klip, "Ekstraksi & Render FFMPEG", "Failed", pesan_status, durasi_ms_2),
             )
+            if apakah_akun_free:
+                kursor.execute("SELECT user_id FROM video_clips WHERE clip_id = ?", (id_klip,))
+                baris_pemilik = kursor.fetchone()
+                if baris_pemilik:
+                    kursor.execute(
+                        "UPDATE users SET sisa_kuota = sisa_kuota + 1, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?",
+                        (baris_pemilik["user_id"],),
+                    )
         koneksi.commit()
+    except Exception as galat_latar:
+        try:
+            kursor.execute("UPDATE video_clips SET status_process = 'Failed' WHERE clip_id = ?", (id_klip,))
+            kursor.execute(
+                "INSERT INTO process_logs (clip_id, process_type, status, error_message, execution_time_ms) VALUES (?, ?, ?, ?, ?)",
+                (id_klip, "Ekstraksi & Render FFMPEG", "Failed", str(galat_latar)[:200], 0),
+            )
+            if apakah_akun_free:
+                kursor.execute("SELECT user_id FROM video_clips WHERE clip_id = ?", (id_klip,))
+                baris_pemilik = kursor.fetchone()
+                if baris_pemilik:
+                    kursor.execute(
+                        "UPDATE users SET sisa_kuota = sisa_kuota + 1, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?",
+                        (baris_pemilik["user_id"],),
+                    )
+            koneksi.commit()
+        except Exception:
+            pass
     finally:
         koneksi.close()
 
@@ -1747,6 +1773,16 @@ async def app(scope, receive, send):
         return
 
     if metode_http == "GET" and jalur_url.startswith("/api/videos/download/"):
+        param_dl = urllib.parse.parse_qs(scope.get("query_string", b"").decode("utf-8", errors="ignore"))
+        token_dl = (param_dl.get("token") or [""])[0].strip()
+        header_dl = dict(kamus_header)
+        if not header_dl.get("authorization") and token_dl:
+            header_dl["authorization"] = f"Bearer {token_dl}"
+        data_pengguna, galat_auth = cek_otorisasi_pengguna(header_dl)
+        if galat_auth:
+            await kirim_respon_json(send, galat_auth[0], galat_auth[1])
+            return
+
         teks_id_klip = jalur_url.rsplit("/", 1)[-1]
         if not teks_id_klip.isdigit():
             await kirim_respon_json(send, 400, {"detail": "ID Klip tidak valid"})
@@ -1757,7 +1793,15 @@ async def app(scope, receive, send):
         baris_klip = kursor.fetchone()
         koneksi.close()
 
-        if not baris_klip or not baris_klip["file_path"]:
+        if not baris_klip:
+            await kirim_respon_json(send, 404, {"detail": "File sudah tidak tersedia, silakan proses ulang"})
+            return
+
+        if int(baris_klip["user_id"]) != int(data_pengguna["user_id"]) and data_pengguna.get("role") != "admin":
+            await kirim_respon_json(send, 403, {"detail": "Akses ditolak: Anda bukan pemilik klip ini"})
+            return
+
+        if not baris_klip["file_path"]:
             await kirim_respon_json(send, 404, {"detail": "File sudah tidak tersedia, silakan proses ulang"})
             return
 

@@ -1402,16 +1402,22 @@ export default function App() {
                 {infoVideo && (
                   <div className="mt-3.5 p-3 rounded-lg border border-zinc-100 bg-zinc-50/80 flex items-center gap-3 animate-in fade-in">
                     <div className="size-10 rounded-md bg-zinc-200 overflow-hidden shrink-0">
-                      {infoVideo.thumbnail ? (
-                        <img src={infoVideo.thumbnail} alt="Thumbnail" className="size-full object-cover" />
+                      {infoVideo.thumbnail_url || infoVideo.thumbnail ? (
+                        <img
+                          src={infoVideo.thumbnail_url || infoVideo.thumbnail}
+                          alt="Thumbnail"
+                          className="size-full object-cover"
+                        />
                       ) : (
                         <Video className="size-full p-2.5 text-zinc-400" />
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-zinc-800 truncate">{infoVideo.title}</p>
+                      <p className="text-xs font-semibold text-zinc-800 truncate">
+                        {infoVideo.video_title || infoVideo.title}
+                      </p>
                       <p className="text-[11px] text-zinc-500 font-mono mt-0.5">
-                        Durasi: {infoVideo.duration_formatted || `${infoVideo.duration}s`} · YouTube Terverifikasi
+                        Durasi: {infoVideo.duration_formatted || `${infoVideo.duration_seconds || infoVideo.duration || 0}s`} · YouTube Terverifikasi
                       </p>
                     </div>
                   </div>
@@ -1437,9 +1443,9 @@ export default function App() {
 
                     {/* Video Player Display */}
                     <div className="relative aspect-video w-full bg-zinc-950 flex items-center justify-center overflow-hidden">
-                      {klipAktif?.status_process === 'Completed' && klipAktif.video_url ? (
+                      {klipAktif?.status_process === 'Completed' && (klipAktif.download_url || klipAktif.video_url) ? (
                         <video
-                          src={`${ALAMAT_SERVER}${klipAktif.video_url}`}
+                          src={`${ALAMAT_SERVER}${klipAktif.download_url || klipAktif.video_url}?token=${encodeURIComponent(tokenSesi)}`}
                           controls
                           className="size-full object-contain"
                           autoPlay={false}
@@ -1502,7 +1508,7 @@ export default function App() {
                       </div>
 
                       <a
-                        href={`${ALAMAT_SERVER}/api/videos/${klipAktif.clip_id}/download`}
+                        href={`${ALAMAT_SERVER}/api/videos/download/${klipAktif.clip_id}?token=${encodeURIComponent(tokenSesi)}`}
                         download
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold shadow-xs transition"
                       >
@@ -1750,16 +1756,16 @@ export default function App() {
                           </div>
                           <div className="min-w-0">
                             <p className="text-xs font-semibold text-zinc-900 truncate">
-                              {klip.title || `Klip Video #${klip.clip_id}`}
+                              {klip.video_title || klip.title || `Klip Video #${klip.clip_id}`}
                             </p>
                             <p className="text-[11px] text-zinc-400 font-mono mt-0.5">
-                              {klip.duration_seconds || 37} detik · {klip.created_at || 'Baru saja'}
+                              {klip.segment_timestamp || `${klip.duration_seconds || 37} detik`} · {klip.created_at || 'Baru saja'}
                             </p>
                           </div>
                         </div>
 
                         <a
-                          href={`${ALAMAT_SERVER}/api/videos/${klip.clip_id}/download`}
+                          href={`${ALAMAT_SERVER}/api/videos/download/${klip.clip_id}?token=${encodeURIComponent(tokenSesi)}`}
                           download
                           className="p-1.5 rounded-lg border border-zinc-200 hover:bg-zinc-50 text-zinc-600 transition"
                           title="Unduh Klip"
@@ -1834,7 +1840,7 @@ export default function App() {
                               </div>
                               <div className="min-w-0">
                                 <p className="font-semibold text-zinc-900 truncate">
-                                  {klip.title || `Klip Video #${klip.clip_id}`}
+                                  {klip.video_title || klip.title || `Klip Video #${klip.clip_id}`}
                                 </p>
                                 <p className="text-[11px] text-zinc-400 font-mono">
                                   ID: {klip.clip_id}
@@ -1843,7 +1849,7 @@ export default function App() {
                             </div>
                           </td>
                           <td className="px-3 py-3 font-mono text-zinc-600">
-                            {klip.duration_seconds || 37}s
+                            {klip.segment_timestamp || `${klip.duration_seconds || 37}s`}
                           </td>
                           <td className="px-3 py-3">
                             <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
@@ -1866,7 +1872,7 @@ export default function App() {
                                 Preview
                               </button>
                               <a
-                                href={`${ALAMAT_SERVER}/api/videos/${klip.clip_id}/download`}
+                                href={`${ALAMAT_SERVER}/api/videos/download/${klip.clip_id}?token=${encodeURIComponent(tokenSesi)}`}
                                 download
                                 className="p-1 rounded bg-[#004D3E] hover:bg-[#00382d] text-white transition"
                                 title="Unduh Video MP4"
@@ -2507,6 +2513,10 @@ export default function App() {
                                 <Loader2 className="size-3 animate-spin" />
                                 <span>Processing</span>
                               </span>
+                            ) : klip.status_process === 'Archived' ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-zinc-100 text-zinc-600">
+                                <span>Archived</span>
+                              </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800">
                                 <AlertCircle className="size-3" />
@@ -2517,7 +2527,8 @@ export default function App() {
                           <td className="px-4 py-3 text-right">
                             {klip.file_path && klip.status_process === 'Completed' ? (
                               <a
-                                href={`${ALAMAT_SERVER}/api/clips/${klip.clip_id}/download`}
+                                href={`${ALAMAT_SERVER}/api/videos/download/${klip.clip_id}?token=${encodeURIComponent(tokenSesi)}`}
+                                download
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-xs font-medium transition cursor-pointer"
                               >
                                 <Download className="size-3" />
