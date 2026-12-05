@@ -28,6 +28,26 @@ KATA_SAMPAH_PROMO = {
     "sponsor", "endorse", "link di deskripsi", "check out the link",
 }
 
+KATA_PEMBUKA_GAGASAN = {
+    "jadi", "nah", "kenapa", "mengapa", "intinya", "contohnya", "misalnya",
+    "pertama", "kedua", "ketiga", "sekarang", "sebenarnya", "ternyata", "fakta",
+    "menurut", "kalau", "bayangkan", "pertanyaannya", "masalahnya", "kuncinya",
+    "gini", "begini", "so", "now", "first", "actually", "here", "why", "how",
+}
+
+KATA_PENUTUP_GAGASAN = {
+    "intinya", "artinya", "kesimpulannya", "makanya", "itulah", "akhirnya",
+    "penting", "berhasil", "selesai", "jawabannya", "solusinya", "prinsipnya",
+    "therefore", "summary", "conclusion", "matter", "matters", "important",
+}
+
+KATA_SAMBUNG_MENGGANTUNG = {
+    "dan", "yang", "atau", "tapi", "tetapi", "sedangkan", "lalu", "terus",
+    "karena", "sebab", "untuk", "dengan", "di", "ke", "dari", "pada", "adalah",
+    "yaitu", "yakni", "bahwa", "supaya", "agar", "padahal", "soalnya", "itu",
+    "and", "or", "but", "because", "so", "for", "with", "to", "from", "of", "the",
+}
+
 POLA_TAG_NOISE = re.compile(r"\[[^\]]*\]|\([^\)]*musik[^\)]*\)|<[^>]+>", re.IGNORECASE)
 
 
@@ -158,17 +178,24 @@ def susun_kalimat_utuh(daftar_cue: list[dict]) -> list[dict]:
             selesai_cue_wajar = min(selesai_cue_wajar, terurut[i + 1]["start"] + 0.2)
 
         teks_sebelumnya = kumpulan_teks[-1]
+        kata_awal_cue = (re.findall(r"[a-zA-Z0-9]+", cue["text"].lower()) or [""])[0]
         durasi_berjalan = selesai_aktif - mulai_aktif
         akhir_tanda_baca = teks_sebelumnya.endswith((".", "?", "!"))
-        batas_klausa_alami = durasi_berjalan >= 8.5 and (
-            teks_sebelumnya.endswith((",", ";", ":")) or jeda >= 0.35
+        batas_wacana_id = durasi_berjalan >= 5.5 and kata_awal_cue in KATA_PEMBUKA_GAGASAN
+        batas_klausa_alami = durasi_berjalan >= 7.5 and (
+            teks_sebelumnya.endswith((",", ";", ":")) or jeda >= 0.30
         )
 
-        if akhir_tanda_baca or jeda >= 0.65 or batas_klausa_alami or durasi_berjalan >= 13.0:
+        if akhir_tanda_baca or jeda >= 0.55 or batas_wacana_id or batas_klausa_alami or durasi_berjalan >= 11.5:
             teks_utuh = " ".join(kumpulan_teks).strip()
             if teks_utuh:
                 kalimat_list.append(
-                    {"start": mulai_aktif, "end": max(mulai_aktif + 0.5, selesai_aktif), "text": teks_utuh}
+                    {
+                        "start": mulai_aktif,
+                        "end": max(mulai_aktif + 0.5, selesai_aktif),
+                        "text": teks_utuh,
+                        "pause_after": max(0.0, jeda),
+                    }
                 )
             mulai_aktif = cue["start"]
             kumpulan_teks = [cue["text"]]
@@ -181,7 +208,12 @@ def susun_kalimat_utuh(daftar_cue: list[dict]) -> list[dict]:
         teks_utuh = " ".join(kumpulan_teks).strip()
         if teks_utuh:
             kalimat_list.append(
-                {"start": mulai_aktif, "end": max(mulai_aktif + 0.5, selesai_aktif), "text": teks_utuh}
+                {
+                    "start": mulai_aktif,
+                    "end": max(mulai_aktif + 0.5, selesai_aktif),
+                    "text": teks_utuh,
+                    "pause_after": 1.0,
+                }
             )
     return kalimat_list
 
@@ -257,7 +289,18 @@ def _skor_transkrip_viral_jendela(kalimat_list: list[dict], mulai: float, selesa
     rasio_unik = len(set(daftar_kata)) / float(jumlah_kata)
     skor_rangkuman = 0.45 * skor_insight_kata + 0.35 * skor_kepadatan + 0.20 * min(1.0, rasio_unik * 1.4)
 
-    # 3. Koherensi Topik (penalti jeda kosong panjang atau kalimat promosi)
+    # 3. Alur Hulu-ke-Hilir & Koherensi Topik
+    kata_pembuka_list = re.findall(r"[a-zA-Z0-9]+", kalimat_dalam[0]["text"].lower())
+    kata_penutup_list = re.findall(r"[a-zA-Z0-9]+", kalimat_dalam[-1]["text"].lower())
+    kata_pertama = kata_pembuka_list[0] if kata_pembuka_list else ""
+    kata_terakhir = kata_penutup_list[-1] if kata_penutup_list else ""
+    teks_penutup = " ".join(k["text"].lower() for k in kalimat_dalam if k["end"] >= selesai - 10.0)
+
+    bonus_hulu = 0.22 if kata_pertama in KATA_PEMBUKA_GAGASAN else 0.0
+    penalti_hulu = 0.28 if kata_pertama in KATA_SAMBUNG_MENGGANTUNG else 0.0
+    bonus_hilir = 0.22 if any(k in teks_penutup for k in KATA_PENUTUP_GAGASAN) else 0.0
+    penalti_hilir = 0.24 if kata_terakhir in KATA_SAMBUNG_MENGGANTUNG else 0.0
+
     jeda_maks = 0.0
     for idx in range(1, len(kalimat_dalam)):
         jeda_antar = kalimat_dalam[idx]["start"] - kalimat_dalam[idx - 1]["end"]
@@ -265,9 +308,12 @@ def _skor_transkrip_viral_jendela(kalimat_list: list[dict], mulai: float, selesa
             jeda_maks = jeda_antar
     penalti_jeda = 0.35 if jeda_maks > 4.0 else (0.15 if jeda_maks > 2.5 else 0.0)
     penalti_promo = 0.40 if any(p in teks_penuh for p in KATA_SAMPAH_PROMO) else 0.0
-    skor_koherensi = max(0.0, 1.0 - penalti_jeda - penalti_promo)
+    skor_koherensi = max(
+        0.0,
+        min(1.0, 0.75 + bonus_hulu + bonus_hilir - penalti_hulu - penalti_hilir - penalti_jeda - penalti_promo),
+    )
 
-    return min(1.0, 0.35 * skor_hook + 0.40 * skor_rangkuman + 0.25 * skor_koherensi)
+    return min(1.0, 0.32 * skor_hook + 0.36 * skor_rangkuman + 0.32 * skor_koherensi)
 
 
 def _pindai_puncak_energi_audio(path_ffmpeg: str, url_audio: str, durasi_total: int) -> float | None:
@@ -334,7 +380,8 @@ def _skor_kerapian_batas_kalimat(kalimat_list: list[dict], mulai: float, selesai
 
         # Akhir klip tepat setelah kalimat selesai (dalam 3.5 detik terakhir jendela 40s)
         if (selesai - 3.5) <= k["end"] <= (selesai + 0.35):
-            skor_akhir = max(skor_akhir, 1.0)
+            bonus_jeda = 0.15 if k.get("pause_after", 0.0) >= 0.55 else 0.0
+            skor_akhir = max(skor_akhir, min(1.0, 0.85 + bonus_jeda))
         elif k["start"] < (selesai - 0.5) and k["end"] > (selesai + 0.6):
             # Memotong kalimat yang sedang berjalan di detik ke-40
             skor_akhir = min(skor_akhir, 0.1)

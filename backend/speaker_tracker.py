@@ -72,15 +72,20 @@ def _ekstrak_info_wajah_dari_landmark(landmarks_norm) -> dict:
     min_y, max_y = max(0.0, min(ys)), min(1.0, max(ys))
     lebar = max(0.01, max_x - min_x)
     tinggi = max(0.01, max_y - min_y)
-    # Gunakan titik hidung/tengah wajah agar framing horizontal lebih presisi
     cx = float(landmarks_norm[HIDUNG_TENGAH].x) if len(landmarks_norm) > HIDUNG_TENGAH else (min_x + max_x) * 0.5
     cy = (min_y + max_y) * 0.5
     mar = hitung_mouth_aspect_ratio(landmarks_norm)
+    # ROI bibir ter-normalisasi untuk analisis energi gerak piksel
+    mx1 = max(0.0, min(1.0, float(landmarks_norm[SUDUT_MULUT_KIRI].x) - lebar * 0.08))
+    mx2 = max(0.0, min(1.0, float(landmarks_norm[SUDUT_MULUT_KANAN].x) + lebar * 0.08))
+    my1 = max(0.0, min(1.0, float(landmarks_norm[BIBIR_ATAS_TENGAH].y) - tinggi * 0.06))
+    my2 = max(0.0, min(1.0, float(landmarks_norm[BIBIR_BAWAH_TENGAH].y) + tinggi * 0.08))
     return {
         "cx": min(1.0, max(0.0, cx)),
         "cy": min(1.0, max(0.0, cy)),
         "area": lebar * tinggi,
         "mar": mar,
+        "mouth_box": (min(mx1, mx2), min(my1, my2), max(mx1, mx2), max(my1, my2)),
     }
 
 
@@ -144,17 +149,32 @@ class _DetektorWajahMediaPipe:
         jalur_haar = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
         self._haar = cv2.CascadeClassifier(jalur_haar)
 
+    def _hitung_gerak_roi_mulut(self, abu, kotak_norm: tuple[float, float, float, float]) -> float:
+        if self._abu_sebelumnya is None or self._abu_sebelumnya.shape != abu.shape:
+            return 0.0
+        cv2 = self._cv2
+        h_u, w_u = abu.shape[:2]
+        x1 = max(0, min(w_u - 2, int(kotak_norm[0] * w_u)))
+        y1 = max(0, min(h_u - 2, int(kotak_norm[1] * h_u)))
+        x2 = max(x1 + 2, min(w_u, int(kotak_norm[2] * w_u)))
+        y2 = max(y1 + 2, min(h_u, int(kotak_norm[3] * h_u)))
+        beda = cv2.absdiff(abu[y1:y2, x1:x2], self._abu_sebelumnya[y1:y2, x1:x2])
+        # Redam noise kompresi video kecil (< 8 level) agar hanya gerak bibir nyata yang dihitung
+        _, masker = cv2.threshold(beda, 8, 255, cv2.THRESH_TOZERO)
+        return float(masker.mean()) / 255.0
+
     def deteksi(self, frame_bgr) -> list[dict]:
         cv2 = self._cv2
         tinggi, lebar = frame_bgr.shape[:2]
-        lebar_kecil = 640
+        lebar_kecil = 480
         skala = lebar_kecil / float(max(lebar, 1))
         if skala < 1.0:
-            tinggi_kecil = max(180, int(round(tinggi * skala)))
+            tinggi_kecil = max(160, int(round(tinggi * skala)))
             frame_uji = cv2.resize(frame_bgr, (lebar_kecil, tinggi_kecil), interpolation=cv2.INTER_AREA)
         else:
             frame_uji = frame_bgr
 
+        abu = cv2.cvtColor(frame_uji, cv2.COLOR_BGR2GRAY)
         daftar_wajah = []
 
         if self.mode == "mediapipe_face_mesh" and self._face_mesh is not None:
@@ -162,9 +182,10 @@ class _DetektorWajahMediaPipe:
             hasil = self._face_mesh.process(frame_rgb)
             if hasil and hasil.multi_face_landmarks:
                 for wajah_lm in hasil.multi_face_landmarks:
-                    daftar_wajah.append(_ekstrak_info_wajah_dari_landmark(wajah_lm.landmark))
+                    info = _ekstrak_info_wajah_dari_landmark(wajah_lm.landmark)
+                    info["mouth_motion"] = self._hitung_gerak_roi_mulut(abu, info["mouth_box"])
+                    daftar_wajah.append(info)
             elif self._face_det is not None:
-                # Cadangan jarak jauh (wide shot podcast) via MediaPipe FaceDetection
                 hasil_det = self._face_det.process(frame_rgb)
                 if hasil_det and hasil_det.detections:
                     for det in hasil_det.detections:
@@ -172,7 +193,15 @@ class _DetektorWajahMediaPipe:
                         cx = min(1.0, max(0.0, kotak.xmin + kotak.width * 0.5))
                         cy = min(1.0, max(0.0, kotak.ymin + kotak.height * 0.5))
                         luas = max(0.005, kotak.width * kotak.height)
-                        daftar_wajah.append({"cx": cx, "cy": cy, "area": luas, "mar": 0.0})
+                        kotak_m = (
+                            max(0.0, kotak.xmin + kotak.width * 0.22),
+                            max(0.0, kotak.ymin + kotak.height * 0.60),
+                            min(1.0, kotak.xmin + kotak.width * 0.78),
+                            min(1.0, kotak.ymin + kotak.height * 0.94),
+                        )
+                        gerak_m = self._hitung_gerak_roi_mulut(abu, kotak_m)
+                        daftar_wajah.append({"cx": cx, "cy": cy, "area": luas, "mar": 0.0, "mouth_motion": gerak_m})
+            self._abu_sebelumnya = abu
             return daftar_wajah
 
         if self.mode == "mediapipe_face_landmarker" and self._landmarker_tasks is not None:
@@ -181,33 +210,34 @@ class _DetektorWajahMediaPipe:
             hasil = self._landmarker_tasks.detect(mp_img)
             if hasil and hasil.face_landmarks:
                 for wajah_lm in hasil.face_landmarks:
-                    daftar_wajah.append(_ekstrak_info_wajah_dari_landmark(wajah_lm))
+                    info = _ekstrak_info_wajah_dari_landmark(wajah_lm)
+                    info["mouth_motion"] = self._hitung_gerak_roi_mulut(abu, info["mouth_box"])
+                    daftar_wajah.append(info)
+            self._abu_sebelumnya = abu
             return daftar_wajah
 
         # Cadangan OpenCV Haar Cascade + energi gerak area mulut
         if self._haar is not None:
-            abu = cv2.cvtColor(frame_uji, cv2.COLOR_BGR2GRAY)
             h_u, w_u = abu.shape[:2]
-            kotak_list = self._haar.detectMultiScale(abu, scaleFactor=1.15, minNeighbors=5, minSize=(36, 36))
+            kotak_list = self._haar.detectMultiScale(abu, scaleFactor=1.15, minNeighbors=5, minSize=(30, 30))
             for (x, y, w, h) in kotak_list:
-                gerak_mulut = 0.0
-                if self._abu_sebelumnya is not None and self._abu_sebelumnya.shape == abu.shape:
-                    y_m1 = min(h_u, y + int(h * 0.60))
-                    y_m2 = min(h_u, y + int(h * 0.92))
-                    x_m1 = min(w_u, x + int(w * 0.22))
-                    x_m2 = min(w_u, x + int(w * 0.78))
-                    if y_m2 > y_m1 and x_m2 > x_m1:
-                        beda = cv2.absdiff(abu[y_m1:y_m2, x_m1:x_m2], self._abu_sebelumnya[y_m1:y_m2, x_m1:x_m2])
-                        gerak_mulut = float(beda.mean()) / 255.0
+                kotak_m = (
+                    (x + w * 0.22) / float(w_u),
+                    (y + h * 0.60) / float(h_u),
+                    (x + w * 0.78) / float(w_u),
+                    (y + h * 0.92) / float(h_u),
+                )
+                gerak_mulut = self._hitung_gerak_roi_mulut(abu, kotak_m)
                 daftar_wajah.append(
                     {
                         "cx": (x + w * 0.5) / float(w_u),
                         "cy": (y + h * 0.5) / float(h_u),
                         "area": (w * h) / float(max(1, w_u * h_u)),
-                        "mar": gerak_mulut,
+                        "mar": 0.0,
+                        "mouth_motion": gerak_mulut,
                     }
                 )
-            self._abu_sebelumnya = abu
+        self._abu_sebelumnya = abu
         return daftar_wajah
 
     def tutup(self):
@@ -279,17 +309,22 @@ class PelacakPembicaraAktif:
                     "cy": det["cy"],
                     "area": det["area"],
                     "last_mar": det["mar"],
+                    "ema_mar": det["mar"],
                     "aktivitas": deque(maxlen=self._panjang_jendela),
                     "last_step": indeks_langkah,
                 }
-                aktivitas_mulut = max(0.0, det["mar"] - 0.04) * 0.65
+                # Tanpa bias statis MAR: hanya hitung gerak piksel awal saat track baru muncul
+                aktivitas_mulut = 1.8 * float(det.get("mouth_motion", 0.0))
             else:
                 tr_lama = self._tracks[id_cocok]
                 delta_mar = abs(det["mar"] - tr_lama["last_mar"])
-                aktivitas_mulut = (2.8 * delta_mar) + (0.65 * max(0.0, det["mar"] - 0.04))
+                deviasi_baseline = abs(det["mar"] - tr_lama["ema_mar"])
+                gerak_roi = float(det.get("mouth_motion", 0.0))
+                aktivitas_mulut = (3.2 * delta_mar) + (2.6 * deviasi_baseline) + (2.2 * gerak_roi)
                 tr_lama["cx"] = 0.65 * det["cx"] + 0.35 * tr_lama["cx"]
                 tr_lama["cy"] = 0.65 * det["cy"] + 0.35 * tr_lama["cy"]
                 tr_lama["area"] = 0.6 * det["area"] + 0.4 * tr_lama["area"]
+                tr_lama["ema_mar"] = 0.88 * tr_lama["ema_mar"] + 0.12 * det["mar"]
                 tr_lama["last_mar"] = det["mar"]
                 tr_lama["last_step"] = indeks_langkah
 
@@ -311,18 +346,16 @@ class PelacakPembicaraAktif:
             self._target_terakhir = self._tracks[tid_tunggal]["cx"]
             return self._target_terakhir
 
-        # 4. Kasus 2+ Wajah (Podcast / Dialog): evaluasi skor bicara per wajah + histeresis
+        # 4. Kasus 2+ Wajah (Podcast / Dialog): evaluasi skor gerak bicara murni + histeresis
         skor_per_track = {}
-        luas_maks = max(self._tracks[tid]["area"] for tid in deteksi_terpetakan) or 0.01
         for tid in deteksi_terpetakan:
             tr = self._tracks[tid]
             rata_aktivitas = sum(tr["aktivitas"]) / float(max(1, len(tr["aktivitas"])))
-            bobot_ukuran = 0.85 + 0.15 * min(1.0, tr["area"] / luas_maks)
-            skor_per_track[tid] = rata_aktivitas * bobot_ukuran
+            skor_per_track[tid] = rata_aktivitas
 
         kandidat_terbaik = max(deteksi_terpetakan, key=lambda tid: skor_per_track[tid])
         skor_terbaik = skor_per_track[kandidat_terbaik]
-        ambang_bicara = 0.016
+        ambang_bicara = 0.014
 
         if self._id_aktif not in deteksi_terpetakan:
             self._id_aktif = kandidat_terbaik
@@ -330,7 +363,7 @@ class PelacakPembicaraAktif:
         elif kandidat_terbaik != self._id_aktif and self._langkah_sejak_ganti >= self._langkah_tahan_min:
             skor_aktif = skor_per_track.get(self._id_aktif, 0.0)
             # Pindah kamera hanya bila pembicara baru jelas sedang aktif berbicara melebihi margin histeresis
-            if skor_terbaik >= ambang_bicara and skor_terbaik > (skor_aktif * 1.35 + 0.006):
+            if skor_terbaik >= ambang_bicara and skor_terbaik > (skor_aktif * 1.28 + 0.005):
                 self._id_aktif = kandidat_terbaik
                 self._langkah_sejak_ganti = 0
 
@@ -456,8 +489,8 @@ def reframe_portrait_active_speaker(
         cap.release()
         return False, "Dimensi video sumber tidak valid."
 
-    # Pindai ~6.25 fps (250 frame untuk 40s) agar deteksi wajah & MAR cepat namun tetap akurat
-    langkah_deteksi = max(1, int(round(fps / 6.25)))
+    # Pindai ~10 fps pada frame 480px agar gerakan bibir cepat tetap tertangkap akurat
+    langkah_deteksi = max(1, int(round(fps / 10.0)))
     detektor = _DetektorWajahMediaPipe(folder_model=folder_model or os.path.dirname(jalur_output_mp4))
     pelacak = PelacakPembicaraAktif(fps_analisis=fps / float(langkah_deteksi))
 
