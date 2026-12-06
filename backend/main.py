@@ -380,6 +380,26 @@ def _bersihkan_teks_drawtext(teks: str) -> str:
     )
 
 
+def _susun_filter_bottom_gradient_portrait() -> list[str]:
+    """
+    Subtle dark gradient pada 15% bagian bawah frame 1080x1920 (y=1632..1920, tinggi 288px)
+    menggunakan 8 pita alpha bertingkat agar cepat (SIMD drawbox), menyamarkan sisa teks
+    bawaan di tepi bawah, dan meningkatkan kontras Auto Subtitle SmartCut.
+    """
+    tinggi_total_grad = int(round(TINGGI_PORTRAIT * 0.15))  # 288px pada 1920p
+    y_mulai_grad = TINGGI_PORTRAIT - tinggi_total_grad  # 1632
+    alpha_tingkat = (0.07, 0.15, 0.24, 0.35, 0.46, 0.57, 0.67, 0.76)
+    tinggi_pita = tinggi_total_grad // len(alpha_tingkat)  # 36px
+    pita_list = []
+    for idx, nilai_alpha in enumerate(alpha_tingkat):
+        y_pita = y_mulai_grad + (idx * tinggi_pita)
+        h_pita = (TINGGI_PORTRAIT - y_pita) if idx == len(alpha_tingkat) - 1 else tinggi_pita
+        pita_list.append(
+            f"drawbox=x=0:y={y_pita}:w={LEBAR_PORTRAIT}:h={h_pita}:color=black@{nilai_alpha:.2f}:t=fill"
+        )
+    return pita_list
+
+
 def _susun_filter_overlay_portrait(
     pakai_watermark: bool,
     tambah_subtitle: bool,
@@ -387,7 +407,9 @@ def _susun_filter_overlay_portrait(
     teks_subtitle: str,
     durasi_potong: int = DURASI_KLIP_WAJIB,
 ) -> list[str]:
-    daftar_overlay = []
+    # Selalu pasang subtle dark gradient 15% bawah terlebih dahulu
+    daftar_overlay = _susun_filter_bottom_gradient_portrait()
+
     if pakai_watermark:
         daftar_overlay.append(f"drawbox=x=0:y=0:w={LEBAR_PORTRAIT}:h=96:color=indigo@0.85:t=fill")
         daftar_overlay.append("drawtext=text='Web SmartCut (Free)':fontcolor=white:fontsize=34:x=32:y=30")
@@ -398,7 +420,7 @@ def _susun_filter_overlay_portrait(
             label_bahasa = "[ID] " if terjemahkan_id else "[SUB] "
             daftar_kata = teks_bersih.split()
             jumlah_segmen = min(4, max(1, (len(daftar_kata) + 8) // 9))
-            daftar_overlay.append("drawbox=y=ih-270:color=black@0.72:width=iw:height=130:t=fill")
+            daftar_overlay.append("drawbox=y=ih-260:color=black@0.55:width=iw:height=120:t=fill")
             ukuran_per_segmen = max(1, (len(daftar_kata) + jumlah_segmen - 1) // jumlah_segmen)
             durasi_per_segmen = durasi_potong / float(jumlah_segmen)
 
@@ -410,8 +432,8 @@ def _susun_filter_overlay_portrait(
                 t_awal = idx * durasi_per_segmen
                 t_akhir = durasi_potong if idx == jumlah_segmen - 1 else (idx + 1) * durasi_per_segmen
                 daftar_overlay.append(
-                    f"drawtext=text='{baris_teks}':fontcolor=yellow:fontsize=30:"
-                    f"x=(w-text_w)/2:y=h-220:enable='between(t\\,{t_awal:.2f}\\,{t_akhir:.2f})'"
+                    f"drawtext=text='{baris_teks}':fontcolor=yellow:fontsize=32:"
+                    f"x=(w-text_w)/2:y=h-214:enable='between(t\\,{t_awal:.2f}\\,{t_akhir:.2f})'"
                 )
     return daftar_overlay
 
@@ -653,9 +675,10 @@ def potong_video_vertikal(
             if berhasil_ai:
                 return True, pesan_ai
 
-        # Fallback aman: Center Crop 9:16 (1080x1920) dengan audio asli tersinkronisasi penuh
+        # Fallback aman: Safe-Area Center Crop 9:16 (buang 14% bawah & 6% atas bila landscape) -> 1080x1920
         daftar_filter_center = [
-            f"scale={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}:force_original_aspect_ratio=increase",
+            "crop=w=iw:h='if(gte(iw/ih\\,1.0)\\,trunc(ih*0.80/2)*2\\,ih)':x=0:y='if(gte(iw/ih\\,1.0)\\,trunc(ih*0.06/2)*2\\,0)'",
+            f"scale={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}:force_original_aspect_ratio=increase:flags=bicubic",
             f"crop={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}",
             "setsar=1",
         ] + daftar_overlay

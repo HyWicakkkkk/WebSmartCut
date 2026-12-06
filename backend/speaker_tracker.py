@@ -83,6 +83,8 @@ def _ekstrak_info_wajah_dari_landmark(landmarks_norm) -> dict:
     return {
         "cx": min(1.0, max(0.0, cx)),
         "cy": min(1.0, max(0.0, cy)),
+        "min_y": min_y,
+        "max_y": max_y,
         "area": lebar * tinggi,
         "mar": mar,
         "mouth_box": (min(mx1, mx2), min(my1, my2), max(mx1, mx2), max(my1, my2)),
@@ -200,7 +202,17 @@ class _DetektorWajahMediaPipe:
                             min(1.0, kotak.ymin + kotak.height * 0.94),
                         )
                         gerak_m = self._hitung_gerak_roi_mulut(abu, kotak_m)
-                        daftar_wajah.append({"cx": cx, "cy": cy, "area": luas, "mar": 0.0, "mouth_motion": gerak_m})
+                        daftar_wajah.append(
+                            {
+                                "cx": cx,
+                                "cy": cy,
+                                "min_y": max(0.0, float(kotak.ymin)),
+                                "max_y": min(1.0, float(kotak.ymin + kotak.height)),
+                                "area": luas,
+                                "mar": 0.0,
+                                "mouth_motion": gerak_m,
+                            }
+                        )
             self._abu_sebelumnya = abu
             return daftar_wajah
 
@@ -232,6 +244,8 @@ class _DetektorWajahMediaPipe:
                     {
                         "cx": (x + w * 0.5) / float(w_u),
                         "cy": (y + h * 0.5) / float(h_u),
+                        "min_y": max(0.0, y / float(h_u)),
+                        "max_y": min(1.0, (y + h) / float(h_u)),
                         "area": (w * h) / float(max(1, w_u * h_u)),
                         "mar": 0.0,
                         "mouth_motion": gerak_mulut,
@@ -371,10 +385,15 @@ class PelacakPembicaraAktif:
         return self._target_terakhir
 
 
-def haluskan_lintasan_kamera(target_per_frame: list[float], fps: float) -> list[float]:
+def haluskan_lintasan_kamera(
+    target_per_frame: list[float],
+    fps: float,
+    ambang_deadzone: float = 0.045,
+) -> list[float]:
     """
-    Terapkan deadzone + critically-damped panning + pembatas kecepatan geser maksimum
-    agar pergerakan crop 9:16 mulus seperti juru kamera manusia dan bebas getaran (jitter).
+    Terapkan anchor deadzone (default 4.5% lebar frame) + critically-damped panning
+    agar kamera terkunci tenang saat pembicara hanya menggerakkan kepala sedikit,
+    namun tetap mulus saat berpindah pembicara.
     """
     if not target_per_frame:
         return []
@@ -383,7 +402,7 @@ def haluskan_lintasan_kamera(target_per_frame: list[float], fps: float) -> list[
     dt = 1.0 / fps_aman
 
     # Pra-penghalusan jendela geser kecil untuk meredam noise deteksi antar-frame
-    radius = max(2, int(round(fps_aman * 0.20)))
+    radius = max(2, int(round(fps_aman * 0.22)))
     n = len(target_per_frame)
     target_rata = []
     for i in range(n):
@@ -392,26 +411,94 @@ def haluskan_lintasan_kamera(target_per_frame: list[float], fps: float) -> list[
         segmen = target_per_frame[kiri:kanan]
         target_rata.append(sum(segmen) / float(len(segmen)))
 
-    posisi = target_rata[0]
+    jangkar = target_rata[0]
+    posisi = jangkar
     kecepatan = 0.0
-    omega = 4.2  # Konstanta kekakuan pegas teredam kritis (smooth ~0.8-1.0s pan)
+    sedang_geser = False
+    omega = 4.2  # Konstanta kekakuan pegas teredam kritis (~0.85s pan halus)
     kecepatan_maks = 0.55  # Maksimum 55% lebar frame per detik
-    deadzone = 0.016  # Abaikan goyangan kepala mikro < 1.6% lebar frame
+    deadzone = max(0.0, float(ambang_deadzone))
 
     lintasan_halus = []
     for t_raw in target_rata:
-        selisih = t_raw - posisi
-        sasaran = posisi if abs(selisih) < deadzone else t_raw
+        # Kunci jangkar saat kamera diam selama pergeseran wajah < deadzone (4.5% lebar frame)
+        if not sedang_geser:
+            if abs(t_raw - jangkar) >= deadzone:
+                sedang_geser = True
+                jangkar = t_raw
+        else:
+            jangkar = t_raw
 
-        # Persamaan pegas teredam kritis (critically damped spring-damper)
-        percepatan = (omega * omega * (sasaran - posisi)) - (2.0 * omega * kecepatan)
-        kecepatan += percepatan * dt
-        kecepatan = max(-kecepatan_maks, min(kecepatan_maks, kecepatan))
-        posisi += kecepatan * dt
-        posisi = max(0.0, min(1.0, posisi))
+        selisih_ke_jangkar = jangkar - posisi
+        if abs(selisih_ke_jangkar) < 0.002 and abs(kecepatan) < 0.01:
+            posisi = jangkar
+            kecepatan = 0.0
+            sedang_geser = False
+        else:
+            percepatan = (omega * omega * selisih_ke_jangkar) - (2.0 * omega * kecepatan)
+            kecepatan += percepatan * dt
+            kecepatan = max(-kecepatan_maks, min(kecepatan_maks, kecepatan))
+            posisi += kecepatan * dt
+            posisi = max(0.0, min(1.0, posisi))
+
         lintasan_halus.append(posisi)
 
     return lintasan_halus
+
+
+def hitung_jendela_vertikal_aman(
+    lebar_src: int,
+    tinggi_src: int,
+    catatan_batas_vertikal: list[tuple[float, float]],
+    potong_atas_default: float = 0.06,
+    potong_bawah_default: float = 0.14,
+) -> tuple[int, int, int]:
+    """
+    Hitung (lebar_crop, tinggi_crop, y_awal) rasio 9:16 dengan membuang area hardsub bawaan
+    di bawah (~14%) dan margin atas (~6%), sambil menjamin kepala & dagu pembicara tetap aman.
+    """
+    rasio_src = lebar_src / float(max(1, tinggi_src))
+    if rasio_src < RASIO_PORTRAIT:
+        lebar_crop = lebar_src - (lebar_src % 2)
+        tinggi_crop = int(round(lebar_crop / RASIO_PORTRAIT))
+        tinggi_crop -= tinggi_crop % 2
+        y_awal = max(0, (tinggi_src - tinggi_crop) // 2)
+        y_awal -= y_awal % 2
+        return lebar_crop, tinggi_crop, y_awal
+
+    batas_atas = max(0.0, float(potong_atas_default))
+    batas_bawah = min(1.0, 1.0 - max(0.0, float(potong_bawah_default)))
+
+    if catatan_batas_vertikal:
+        daftar_kepala = sorted(item[0] for item in catatan_batas_vertikal)
+        daftar_dagu = sorted(item[1] for item in catatan_batas_vertikal)
+        idx_p10 = max(0, int(len(daftar_kepala) * 0.10))
+        idx_p90 = min(len(daftar_dagu) - 1, int(len(daftar_dagu) * 0.90))
+        kepala_aman = daftar_kepala[idx_p10]
+        dagu_aman = daftar_dagu[idx_p90]
+
+        # Jika posisi kepala/rambut terlalu tinggi atau dagu terlalu rendah, longgarkan margin
+        if kepala_aman < batas_atas:
+            batas_atas = max(0.0, kepala_aman)
+        if dagu_aman > batas_bawah:
+            batas_bawah = min(1.0, dagu_aman)
+
+    # Pastikan tinggi bersih minimal 76% tinggi sumber agar detail tetap tajam saat di-scale
+    if (batas_bawah - batas_atas) < 0.76:
+        kekurangan = 0.76 - (batas_bawah - batas_atas)
+        batas_atas = max(0.0, batas_atas - kekurangan * 0.5)
+        batas_bawah = min(1.0, batas_atas + 0.76)
+
+    y_awal = int(round(batas_atas * tinggi_src))
+    y_awal -= y_awal % 2
+    tinggi_crop = int(round((batas_bawah - batas_atas) * tinggi_src))
+    tinggi_crop = min(tinggi_src - y_awal, max(160, tinggi_crop))
+    tinggi_crop -= tinggi_crop % 2
+
+    lebar_crop = int(round(tinggi_crop * RASIO_PORTRAIT))
+    lebar_crop = min(lebar_src, max(90, lebar_crop))
+    lebar_crop -= lebar_crop % 2
+    return lebar_crop, tinggi_crop, y_awal
 
 
 def _bangun_ekspresi_crop_x(
@@ -447,7 +534,7 @@ def _bangun_ekspresi_crop_x(
         t1, x1 = titik[i + 1]
         dt = max(0.01, t1 - t0)
         dx = x1 - x0
-        if abs(dx) < 0.2:
+        if abs(dx) < 1.2:
             seg = f"{x0:.1f}"
         else:
             seg = f"({x0:.1f}+({dx:.2f})*(t-{t0:.2f})/{dt:.2f})"
@@ -494,8 +581,9 @@ def reframe_portrait_active_speaker(
     detektor = _DetektorWajahMediaPipe(folder_model=folder_model or os.path.dirname(jalur_output_mp4))
     pelacak = PelacakPembicaraAktif(fps_analisis=fps / float(langkah_deteksi))
 
-    # TAHAP 1: Pindai wajah & pergerakan bibir (MAR) sepanjang klip 40 detik
+    # TAHAP 1: Pindai wajah, batas kepala-dagu, & pergerakan bibir (MAR) sepanjang klip 40 detik
     target_mentah_per_frame = []
+    catatan_batas_vertikal = []
     target_aktif = 0.5
     indeks_frame = 0
     indeks_analisis = 0
@@ -508,6 +596,13 @@ def reframe_portrait_active_speaker(
         if indeks_frame % langkah_deteksi == 0:
             daftar_wajah = detektor.deteksi(frame)
             target_aktif = pelacak.perbarui(daftar_wajah, indeks_analisis)
+            for w in daftar_wajah:
+                if "min_y" in w and "max_y" in w:
+                    t_wajah = max(0.02, w["max_y"] - w["min_y"])
+                    # Tambah ruang mahkota kepala di atas dahi & ruang dagu di bawah bibir
+                    atas_kepala = max(0.0, w["min_y"] - (t_wajah * 0.32))
+                    bawah_dagu = min(1.0, w["max_y"] + (t_wajah * 0.10))
+                    catatan_batas_vertikal.append((atas_kepala, bawah_dagu))
             indeks_analisis += 1
         target_mentah_per_frame.append(target_aktif)
         indeks_frame += 1
@@ -519,20 +614,16 @@ def reframe_portrait_active_speaker(
     if not target_mentah_per_frame:
         return False, "Tidak ada frame yang dapat dibaca dari video sumber."
 
-    lintasan_cx = haluskan_lintasan_kamera(target_mentah_per_frame, fps=fps)
+    lintasan_cx = haluskan_lintasan_kamera(target_mentah_per_frame, fps=fps, ambang_deadzone=0.045)
 
-    # Hitung ukuran jendela crop 9:16 pada frame sumber (genap agar kompatibel yuv420p)
-    rasio_src = lebar_src / float(tinggi_src)
-    if rasio_src >= RASIO_PORTRAIT:
-        tinggi_crop = tinggi_src - (tinggi_src % 2)
-        lebar_crop = int(round(tinggi_crop * RASIO_PORTRAIT))
-        lebar_crop -= lebar_crop % 2
-    else:
-        lebar_crop = lebar_src - (lebar_src % 2)
-        tinggi_crop = int(round(lebar_crop / RASIO_PORTRAIT))
-        tinggi_crop -= tinggi_crop % 2
-
-    y_awal = max(0, (tinggi_src - tinggi_crop) // 2)
+    # Hitung jendela Safe-Area 9:16 (buang ~14% bawah hardsub bawaan & ~6% atas bila wajah aman)
+    lebar_crop, tinggi_crop, y_awal = hitung_jendela_vertikal_aman(
+        lebar_src=lebar_src,
+        tinggi_src=tinggi_src,
+        catatan_batas_vertikal=catatan_batas_vertikal,
+        potong_atas_default=0.06,
+        potong_bawah_default=0.14,
+    )
     ekspresi_x = _bangun_ekspresi_crop_x(
         lintasan_cx=lintasan_cx,
         fps=fps,
@@ -543,7 +634,7 @@ def reframe_portrait_active_speaker(
 
     daftar_filter = [
         f"crop=w={lebar_crop}:h={tinggi_crop}:x='{ekspresi_x}':y={y_awal}",
-        f"scale={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}:flags=bilinear",
+        f"scale={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}:flags=bicubic",
         "setsar=1",
     ]
     if filter_overlay_tambahan:
