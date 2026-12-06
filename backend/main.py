@@ -3,6 +3,8 @@ import re
 import json
 import time
 import uuid
+import glob
+import traceback
 import hmac
 import base64
 import hashlib
@@ -14,7 +16,14 @@ import urllib.parse
 import urllib.error
 import yt_dlp
 import imageio_ffmpeg
-from viral_engine import DURASI_KLIP_WAJIB, pilih_segmen_viral_40_detik
+from viral_engine import (
+    DURASI_KLIP_WAJIB,
+    _parse_caption_json3,
+    _parse_caption_vtt,
+    pilih_segmen_viral,
+    susun_cue_subtitle_klip,
+    terjemahkan_teks_ke_indonesia,
+)
 from speaker_tracker import (
     LEBAR_PORTRAIT,
     TINGGI_PORTRAIT,
@@ -119,7 +128,7 @@ def siapkan_tabel_db():
         file_path VARCHAR(255),
         transcript_text TEXT,
         status_process VARCHAR(20) NOT NULL DEFAULT 'Processing',
-        segment_timestamp VARCHAR(50) DEFAULT '00:00 - 00:40 (40 Detik)',
+        segment_timestamp VARCHAR(50) DEFAULT '00:00 - 01:30 (90 Detik)',
         has_watermark INTEGER DEFAULT 1,
         has_subtitle INTEGER DEFAULT 0,
         subtitle_lang VARCHAR(10) DEFAULT 'orig',
@@ -355,7 +364,7 @@ def ambil_info_video_youtube(tautan: str) -> dict:
 
 
 def hitung_segmen_ramai(kode_video: str, durasi_total: int, judul_video: str, terjemahkan_id: bool) -> dict:
-    return pilih_segmen_viral_40_detik(
+    return pilih_segmen_viral(
         kode_video=kode_video,
         durasi_total=durasi_total,
         judul_video=judul_video,
@@ -365,19 +374,230 @@ def hitung_segmen_ramai(kode_video: str, durasi_total: int, judul_video: str, te
     )
 
 
-def _bersihkan_teks_drawtext(teks: str) -> str:
-    return (
-        teks.replace("[ID] ", "")
+def _format_waktu_srt(detik: float) -> str:
+    d_aman = max(0.0, float(detik))
+    jam = int(d_aman // 3600)
+    menit = int((d_aman % 3600) // 60)
+    dtk = int(d_aman % 60)
+    ms = int(round((d_aman - int(d_aman)) * 1000))
+    if ms >= 1000:
+        ms = 999
+    return f"{jam:02d}:{menit:02d}:{dtk:02d},{ms:03d}"
+
+
+def _format_waktu_ass(detik: float) -> str:
+    d_aman = max(0.0, float(detik))
+    jam = int(d_aman // 3600)
+    menit = int((d_aman % 3600) // 60)
+    dtk = int(d_aman % 60)
+    cs = int(round((d_aman - int(d_aman)) * 100))
+    if cs >= 100:
+        cs = 99
+    return f"{jam}:{menit:02d}:{dtk:02d}.{cs:02d}"
+
+
+def _escape_jalur_subtitle_ffmpeg(jalur: str) -> str:
+    """Escape backslash dan titik dua drive Windows (mis. D:\\ atau C:\\) untuk filter subtitles/ass FFmpeg."""
+    return jalur.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+
+
+def _escape_teks_ass(teks: str) -> str:
+    bersih = (
+        (teks or "")
+        .replace("[ID] ", "")
+        .replace("[SUB] ", "")
         .replace("\\", "")
-        .replace("'", "")
-        .replace('"', "")
-        .replace(":", "-")
-        .replace("%", "")
-        .replace(",", " ")
-        .replace(";", " ")
+        .replace("{", "(")
+        .replace("}", ")")
+        .replace("\r", " ")
         .replace("\n", " ")
-        .strip()
     )
+    return re.sub(r"\s+", " ", bersih).strip()
+
+
+def _buat_cue_cadangan_dari_teks(
+    teks_cadangan: str,
+    durasi_potong: int,
+    terjemahkan_id: bool,
+) -> list[dict]:
+    teks_awal = _escape_teks_ass(teks_cadangan)
+    if not teks_awal:
+        teks_awal = "Cuplikan pembahasan utama video SmartCut"
+    if terjemahkan_id:
+        teks_awal = _escape_teks_ass(terjemahkan_teks_ke_indonesia(teks_awal)) or teks_awal
+
+    daftar_kata = teks_awal.split()
+    ukuran_potong = 8
+    kelompok = [
+        " ".join(daftar_kata[i : i + ukuran_potong])
+        for i in range(0, len(daftar_kata), ukuran_potong)
+        if daftar_kata[i : i + ukuran_potong]
+    ]
+    if not kelompok:
+        kelompok = [teks_awal]
+
+    durasi_per_cue = min(5.0, max(2.2, durasi_potong / float(len(kelompok))))
+    cues = []
+    for idx, kalimat_pendek in enumerate(kelompok):
+        t_s = round(idx * durasi_per_cue, 2)
+        if t_s >= durasi_potong - 0.4:
+            break
+        t_e = round(min(float(durasi_potong), t_s + durasi_per_cue - 0.06), 2)
+        cues.append({"start": t_s, "end": max(t_s + 0.5, t_e), "text": kalimat_pendek})
+    return cues
+
+
+def _ekstrak_cue_cadangan_ytdlp(
+    tautan_youtube: str,
+    folder_kerja: str,
+    job_id: str,
+    mulai_klip: float,
+    durasi_potong: int,
+    terjemahkan_id: bool,
+) -> list[dict]:
+    """Cadangan pengambilan subtitle via downloader penuh yt-dlp bila timedtext tahap 1 kosong."""
+    awalan = os.path.join(folder_kerja, f"subdl_{job_id}")
+    pola_hapus = f"{awalan}*"
+    try:
+        opsi_sub = {
+            "skip_download": True,
+            "writesubtitles": True,
+            "writeautomaticsub": True,
+            "sublangs": ["id", "id-ID", "en", "en-US", "en.*"],
+            "subtitlesformat": "json3/vtt/best",
+            "outtmpl": awalan,
+            "quiet": True,
+            "no_warnings": True,
+            "socket_timeout": 12,
+        }
+        with yt_dlp.YoutubeDL(opsi_sub) as ydl:
+            ydl.download([tautan_youtube])
+
+        berkas_ditemukan = sorted(glob.glob(pola_hapus))
+        # Prioritaskan berkas .id. bila diminta terjemahan Bahasa Indonesia
+        if terjemahkan_id:
+            berkas_ditemukan.sort(key=lambda p: (0 if ".id" in os.path.basename(p).lower() else 1, p))
+
+        for jalur_sub in berkas_ditemukan:
+            with open(jalur_sub, "r", encoding="utf-8", errors="ignore") as f_sub:
+                isi = f_sub.read()
+            nama_bawah = os.path.basename(jalur_sub).lower()
+            kode_bhs = "id" if (".id." in nama_bawah or ".id-" in nama_bawah) else "orig"
+            cues_raw = _parse_caption_json3(isi) if jalur_sub.endswith(".json3") else _parse_caption_vtt(isi)
+            if cues_raw:
+                cues_klip = susun_cue_subtitle_klip(
+                    daftar_cue_mentah=cues_raw,
+                    mulai_klip=mulai_klip,
+                    durasi_klip=durasi_potong,
+                    terjemahkan_id=terjemahkan_id,
+                    kode_bahasa_sumber=kode_bhs,
+                )
+                if cues_klip:
+                    return cues_klip
+    except Exception:
+        pass
+    finally:
+        for b_tmp in glob.glob(pola_hapus):
+            try:
+                os.remove(b_tmp)
+            except Exception:
+                pass
+    return []
+
+
+def _buat_berkas_subtitle_klip(
+    folder_kerja: str,
+    job_id: str,
+    subtitle_cues: list[dict],
+    teks_cadangan: str,
+    terjemahkan_id: bool,
+    durasi_potong: int,
+    gaya_subtitle: str = "bold",
+) -> tuple[str, list[str]]:
+    """
+    Menghasilkan berkas .srt dan .ass non-kosong di folder_kerja untuk hardsub FFmpeg 1080x1920.
+    Mengembalikan (nama_berkas_ass_relatif, daftar_berkas_sementara).
+    """
+    os.makedirs(folder_kerja, exist_ok=True)
+    daftar_cue = [c for c in (subtitle_cues or []) if _escape_teks_ass(c.get("text", ""))]
+    if not daftar_cue:
+        daftar_cue = _buat_cue_cadangan_dari_teks(teks_cadangan, durasi_potong, terjemahkan_id)
+
+    nama_srt = f"sub_{job_id}.srt"
+    nama_ass = f"sub_{job_id}.ass"
+    jalur_srt = os.path.join(folder_kerja, nama_srt)
+    jalur_ass = os.path.join(folder_kerja, nama_ass)
+
+    # Tulis berkas .srt standar
+    blok_srt = []
+    for nomor, cue in enumerate(daftar_cue, start=1):
+        teks_bersih = _escape_teks_ass(cue["text"])
+        blok_srt.append(
+            f"{nomor}\n{_format_waktu_srt(cue['start'])} --> {_format_waktu_srt(cue['end'])}\n{teks_bersih}\n"
+        )
+    with open(jalur_srt, "w", encoding="utf-8-sig") as f_srt:
+        f_srt.write("\n".join(blok_srt))
+
+    # Konfigurasi gaya ASS (BGR hex &H00BBGGRR) di area aman atas bottom gradient (MarginV=190)
+    gaya = (gaya_subtitle or "bold").lower()
+    if gaya == "clean":
+        warna_utama = "&H00FFFFFF"
+        warna_kedua = "&H00FFFFFF"
+        ukuran_huruf = 52
+        tebal_outline = 3
+    elif gaya == "karaoke":
+        warna_utama = "&H0098FF38"
+        warna_kedua = "&H00FFFFFF"
+        ukuran_huruf = 56
+        tebal_outline = 4
+    else:
+        warna_utama = "&H0000FFFF"
+        warna_kedua = "&H00FFFFFF"
+        ukuran_huruf = 56
+        tebal_outline = 4
+
+    kepala_ass = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        f"PlayResX: {LEBAR_PORTRAIT}\n"
+        f"PlayResY: {TINGGI_PORTRAIT}\n"
+        "WrapStyle: 0\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Default,Arial,{ukuran_huruf},{warna_utama},{warna_kedua},&H00000000,&H80000000,"
+        f"-1,0,0,0,100,100,0,0,1,{tebal_outline},2,2,75,75,190,1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+
+    baris_dialog = []
+    for cue in daftar_cue:
+        teks_bersih = _escape_teks_ass(cue["text"])
+        if not teks_bersih:
+            continue
+        mulai_s = float(cue["start"])
+        akhir_s = max(mulai_s + 0.35, float(cue["end"]))
+        if gaya == "karaoke":
+            kata_k = teks_bersih.split()
+            dur_cs = max(20, int(round((akhir_s - mulai_s) * 100)))
+            per_kata = max(8, dur_cs // max(1, len(kata_k)))
+            teks_ass = " ".join(f"{{\\kf{per_kata}}}{k}" for k in kata_k)
+        else:
+            teks_ass = teks_bersih
+        baris_dialog.append(
+            f"Dialogue: 0,{_format_waktu_ass(mulai_s)},{_format_waktu_ass(akhir_s)},Default,,0,0,0,,{teks_ass}"
+        )
+
+    with open(jalur_ass, "w", encoding="utf-8-sig") as f_ass:
+        f_ass.write(kepala_ass + "\n".join(baris_dialog) + "\n")
+
+    if not os.path.exists(jalur_ass) or os.path.getsize(jalur_ass) < 80 or not baris_dialog:
+        raise RuntimeError("Berkas subtitle .ass gagal dibuat atau kosong.")
+
+    return nama_ass, [jalur_srt, jalur_ass]
 
 
 def _susun_filter_bottom_gradient_portrait() -> list[str]:
@@ -402,52 +622,42 @@ def _susun_filter_bottom_gradient_portrait() -> list[str]:
 
 def _susun_filter_overlay_portrait(
     pakai_watermark: bool,
-    tambah_subtitle: bool,
-    terjemahkan_id: bool,
-    teks_subtitle: str,
+    tambah_subtitle: bool = False,
+    terjemahkan_id: bool = False,
+    teks_subtitle: str = "",
     durasi_potong: int = DURASI_KLIP_WAJIB,
+    nama_berkas_ass: str = "",
 ) -> list[str]:
-    # Selalu pasang subtle dark gradient 15% bawah terlebih dahulu
+    # 1. Pasang subtle dark gradient 15% bawah terlebih dahulu
     daftar_overlay = _susun_filter_bottom_gradient_portrait()
 
+    # 2. Pasang watermark khusus akun Free
     if pakai_watermark:
         daftar_overlay.append(f"drawbox=x=0:y=0:w={LEBAR_PORTRAIT}:h=96:color=indigo@0.85:t=fill")
         daftar_overlay.append("drawtext=text='Web SmartCut (Free)':fontcolor=white:fontsize=34:x=32:y=30")
 
-    if tambah_subtitle and teks_subtitle:
-        teks_bersih = _bersihkan_teks_drawtext(teks_subtitle)
-        if teks_bersih:
-            label_bahasa = "[ID] " if terjemahkan_id else "[SUB] "
-            daftar_kata = teks_bersih.split()
-            jumlah_segmen = min(4, max(1, (len(daftar_kata) + 8) // 9))
-            daftar_overlay.append("drawbox=y=ih-260:color=black@0.55:width=iw:height=120:t=fill")
-            ukuran_per_segmen = max(1, (len(daftar_kata) + jumlah_segmen - 1) // jumlah_segmen)
-            durasi_per_segmen = durasi_potong / float(jumlah_segmen)
+    # 3. Burn-in hardsub (.ass) di tahap paling akhir (menggunakan nama relatif di cwd FOLDER_SEMENTARA)
+    if tambah_subtitle and nama_berkas_ass:
+        nama_aman = _escape_jalur_subtitle_ffmpeg(nama_berkas_ass)
+        daftar_overlay.append(f"ass='{nama_aman}'")
 
-            for idx in range(jumlah_segmen):
-                potongan_kata = daftar_kata[idx * ukuran_per_segmen : (idx + 1) * ukuran_per_segmen]
-                if not potongan_kata:
-                    continue
-                baris_teks = f"{label_bahasa}{' '.join(potongan_kata)}"[:58]
-                t_awal = idx * durasi_per_segmen
-                t_akhir = durasi_potong if idx == jumlah_segmen - 1 else (idx + 1) * durasi_per_segmen
-                daftar_overlay.append(
-                    f"drawtext=text='{baris_teks}':fontcolor=yellow:fontsize=32:"
-                    f"x=(w-text_w)/2:y=h-214:enable='between(t\\,{t_awal:.2f}\\,{t_akhir:.2f})'"
-                )
     return daftar_overlay
 
 
-def _ekstrak_segmen_landscape_40s(
+def _ekstrak_segmen_landscape_90s(
     tautan_youtube: str,
     lokasi_mentah: str,
     waktu_mulai_presisi: float,
     durasi_potong: int,
-) -> bool:
+    job_id: str,
+    durasi_sumber_perkiraan: int = 0,
+) -> tuple[bool, str]:
     waktu_mulai_str = f"{waktu_mulai_presisi:.2f}"
-    # Skala maks lebar 1280px agar ekstraksi cepat dan tetap tajam untuk crop Portrait 9:16
-    filter_v_mentah = "scale='min(1280,iw)':-2:flags=bilinear,setsar=1"
+    perlu_tpad = 0 < durasi_sumber_perkiraan < (durasi_potong + 2)
+    bagian_tpad = f",tpad=stop_mode=clone:stop_duration={durasi_potong}" if perlu_tpad else ""
+    filter_v_mentah = f"scale='min(1280,iw)':-2:flags=bilinear,setsar=1{bagian_tpad}"
     filter_a_mentah = f"apad=whole_dur={durasi_potong},afade=t=out:st={durasi_potong - 0.35:.2f}:d=0.35"
+    catatan_galat = []
 
     def _bangun_arg_header(fmt_dict: dict) -> list[str]:
         headers = fmt_dict.get("http_headers") or {}
@@ -460,128 +670,30 @@ def _ekstrak_segmen_landscape_40s(
             arg.extend(["-headers", baris_hdr])
         return arg
 
-    try:
-        opsi_stream = {
-            "format": (
-                "bestvideo[height<=720][ext=mp4]+bestaudio[format_note*=original][ext=m4a]/"
-                "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/"
-                "bestvideo[height<=720]+bestaudio/best"
-            ),
-            "quiet": True,
-            "no_warnings": True,
-            "socket_timeout": 15,
-        }
-        with yt_dlp.YoutubeDL(opsi_stream) as pengekstrak:
-            info_stream = pengekstrak.extract_info(tautan_youtube, download=False)
-            format_terpilih = info_stream.get("requested_formats")
-
-            if format_terpilih and len(format_terpilih) >= 2:
-                stream_video = format_terpilih[0].get("url")
-                stream_audio = format_terpilih[1].get("url")
-                hdr_v = _bangun_arg_header(format_terpilih[0])
-                hdr_a = _bangun_arg_header(format_terpilih[1])
-                perintah = [
-                    PATH_FFMPEG,
-                    "-y",
-                    *hdr_v,
-                    "-ss",
-                    waktu_mulai_str,
-                    "-i",
-                    stream_video,
-                    *hdr_a,
-                    "-ss",
-                    waktu_mulai_str,
-                    "-i",
-                    stream_audio,
-                    "-t",
-                    str(durasi_potong),
-                    "-map",
-                    "0:v:0",
-                    "-map",
-                    "1:a:0",
-                    "-r",
-                    "25",
-                    "-vf",
-                    filter_v_mentah,
-                    "-af",
-                    filter_a_mentah,
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "ultrafast",
-                    "-crf",
-                    "23",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "128k",
-                    "-ac",
-                    "2",
-                    lokasi_mentah,
-                ]
-                hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-                if hasil.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
-                    return True
-            elif info_stream.get("url"):
-                stream_tunggal = info_stream.get("url")
-                hdr_t = _bangun_arg_header(info_stream)
-                perintah = [
-                    PATH_FFMPEG,
-                    "-y",
-                    *hdr_t,
-                    "-ss",
-                    waktu_mulai_str,
-                    "-i",
-                    stream_tunggal,
-                    "-t",
-                    str(durasi_potong),
-                    "-r",
-                    "25",
-                    "-vf",
-                    filter_v_mentah,
-                    "-af",
-                    filter_a_mentah,
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "ultrafast",
-                    "-crf",
-                    "23",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "128k",
-                    "-ac",
-                    "2",
-                    lokasi_mentah,
-                ]
-                hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-                if hasil.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
-                    return True
-    except Exception:
-        pass
-
-    berkas_unduh = f"{lokasi_mentah}.dl.mp4"
+    # STRATEGI 1: yt-dlp download_ranges fleksibel (mendukung MP4/WebM/VP9/Opus tanpa gagal muxing)
+    pola_unduh_basis = os.path.join(FOLDER_SEMENTARA, f"dl_{job_id}")
     try:
         opsi_rentang = {
-            "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best",
-            "merge_output_format": "mp4",
-            "outtmpl": berkas_unduh,
+            "format": "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+            "outtmpl": f"{pola_unduh_basis}.%(ext)s",
             "quiet": True,
             "no_warnings": True,
+            "socket_timeout": 20,
+            "retries": 3,
             "ffmpeg_location": PATH_FFMPEG,
             "download_ranges": yt_dlp.utils.download_range_func(
-                None, [(waktu_mulai_presisi, waktu_mulai_presisi + float(durasi_potong) + 1.0)]
+                None, [(waktu_mulai_presisi, waktu_mulai_presisi + float(durasi_potong) + 1.5)]
             ),
         }
         with yt_dlp.YoutubeDL(opsi_rentang) as pengekstrak:
             pengekstrak.download([tautan_youtube])
 
-        if os.path.exists(berkas_unduh) and os.path.getsize(berkas_unduh) > 10000:
+        kandidat_unduh = [
+            p for p in glob.glob(f"{pola_unduh_basis}.*")
+            if not p.endswith(".part") and os.path.getsize(p) > 10000
+        ]
+        if kandidat_unduh:
+            berkas_unduh = max(kandidat_unduh, key=os.path.getsize)
             perintah_norm = [
                 PATH_FFMPEG,
                 "-y",
@@ -592,7 +704,7 @@ def _ekstrak_segmen_landscape_40s(
                 "-r",
                 "25",
                 "-vf",
-                filter_v_mentah,
+                f"scale='min(1280,iw)':-2:flags=bilinear,setsar=1,tpad=stop_mode=clone:stop_duration={durasi_potong}",
                 "-af",
                 filter_a_mentah,
                 "-c:v",
@@ -611,18 +723,136 @@ def _ekstrak_segmen_landscape_40s(
                 "2",
                 lokasi_mentah,
             ]
-            hasil_norm = subprocess.run(perintah_norm, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+            hasil_norm = subprocess.run(perintah_norm, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
             if hasil_norm.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
-                return True
-    except Exception:
-        pass
+                return True, "OK (download_ranges)"
+            err_norm = (hasil_norm.stderr or b"").decode("utf-8", errors="ignore")[-220:]
+            catatan_galat.append(f"FFmpeg norm rc={hasil_norm.returncode}: {err_norm}")
+        else:
+            catatan_galat.append("download_ranges tidak menghasilkan berkas")
+    except Exception as e1:
+        catatan_galat.append(f"download_ranges: {str(e1)[:160]}")
     finally:
-        if os.path.exists(berkas_unduh):
+        for p_sisa in glob.glob(f"{pola_unduh_basis}*"):
             try:
-                os.remove(berkas_unduh)
+                os.remove(p_sisa)
             except Exception:
                 pass
-    return False
+
+    # STRATEGI 2: Direct stream seek FFmpeg (mendukung terpisah maupun progresif tunggal)
+    for fmt_kandidat in (
+        "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+        "18/best[ext=mp4]/best",
+    ):
+        try:
+            opsi_stream = {
+                "format": fmt_kandidat,
+                "quiet": True,
+                "no_warnings": True,
+                "socket_timeout": 20,
+            }
+            with yt_dlp.YoutubeDL(opsi_stream) as pengekstrak:
+                info_stream = pengekstrak.extract_info(tautan_youtube, download=False)
+                format_terpilih = info_stream.get("requested_formats")
+
+                if format_terpilih and len(format_terpilih) >= 2:
+                    stream_video = format_terpilih[0].get("url")
+                    stream_audio = format_terpilih[1].get("url")
+                    hdr_v = _bangun_arg_header(format_terpilih[0])
+                    hdr_a = _bangun_arg_header(format_terpilih[1])
+                    perintah = [
+                        PATH_FFMPEG,
+                        "-y",
+                        *hdr_v,
+                        "-ss",
+                        waktu_mulai_str,
+                        "-i",
+                        stream_video,
+                        *hdr_a,
+                        "-ss",
+                        waktu_mulai_str,
+                        "-i",
+                        stream_audio,
+                        "-t",
+                        str(durasi_potong),
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "1:a:0",
+                        "-r",
+                        "25",
+                        "-vf",
+                        filter_v_mentah,
+                        "-af",
+                        filter_a_mentah,
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "ultrafast",
+                        "-crf",
+                        "23",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "128k",
+                        "-ac",
+                        "2",
+                        lokasi_mentah,
+                    ]
+                    hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
+                    if hasil.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
+                        return True, f"OK (direct dual stream {fmt_kandidat[:18]})"
+                    catatan_galat.append(
+                        f"dual_stream rc={hasil.returncode}: {(hasil.stderr or b'').decode('utf-8', errors='ignore')[-180:]}"
+                    )
+                elif info_stream.get("url"):
+                    stream_tunggal = info_stream.get("url")
+                    hdr_t = _bangun_arg_header(info_stream)
+                    perintah = [
+                        PATH_FFMPEG,
+                        "-y",
+                        *hdr_t,
+                        "-ss",
+                        waktu_mulai_str,
+                        "-i",
+                        stream_tunggal,
+                        "-t",
+                        str(durasi_potong),
+                        "-r",
+                        "25",
+                        "-vf",
+                        filter_v_mentah,
+                        "-af",
+                        filter_a_mentah,
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "ultrafast",
+                        "-crf",
+                        "23",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "128k",
+                        "-ac",
+                        "2",
+                        lokasi_mentah,
+                    ]
+                    hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
+                    if hasil.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
+                        return True, f"OK (direct single stream {fmt_kandidat[:18]})"
+                    catatan_galat.append(
+                        f"single_stream rc={hasil.returncode}: {(hasil.stderr or b'').decode('utf-8', errors='ignore')[-180:]}"
+                    )
+        except Exception as e2:
+            catatan_galat.append(f"stream ({fmt_kandidat[:14]}): {str(e2)[:150]}")
+
+    ringkasan_err = " | ".join(catatan_galat)[-450:] or "Tidak ada format stream YouTube yang dapat diakses."
+    return False, ringkasan_err
 
 
 def potong_video_vertikal(
@@ -635,62 +865,108 @@ def potong_video_vertikal(
     tambah_subtitle: bool = False,
     terjemahkan_id: bool = False,
     teks_subtitle: str = "",
+    subtitle_cues: list | None = None,
+    gaya_subtitle: str = "bold",
+    job_id: str = "",
+    durasi_sumber_perkiraan: int = 0,
 ) -> tuple[bool, str]:
-    # Kunci paksa durasi tepat 40 detik & format Portrait 9:16 Full HD (1080x1920)
+    # Kunci paksa durasi tepat 90 detik (1 menit 30 detik) & format Portrait 9:16 Full HD (1080x1920)
     durasi_potong = DURASI_KLIP_WAJIB
     waktu_mulai_presisi = max(0.0, float(detik_mulai))
-    berkas_landscape_40s = os.path.join(
-        FOLDER_SEMENTARA, f"landscape40s_{kode_video}_{int(time.time() * 1000)}.mp4"
-    )
+    kode_job = job_id or f"{kode_video}_{uuid.uuid4().hex[:8]}"
+    folder_kerja = os.path.abspath(FOLDER_SEMENTARA)
+    os.makedirs(folder_kerja, exist_ok=True)
 
-    daftar_overlay = _susun_filter_overlay_portrait(
-        pakai_watermark=pakai_watermark,
-        tambah_subtitle=tambah_subtitle,
-        terjemahkan_id=terjemahkan_id,
-        teks_subtitle=teks_subtitle,
-        durasi_potong=durasi_potong,
-    )
-    filter_overlay_str = ",".join(daftar_overlay)
+    berkas_landscape = os.path.join(folder_kerja, f"landscape90s_{kode_job}.mp4")
+    nama_vf_center = f"vf_center_{kode_job}.txt"
+    jalur_vf_center = os.path.join(folder_kerja, nama_vf_center)
+    berkas_sementara_lain = [berkas_landscape, jalur_vf_center]
 
     try:
-        ekstrak_ok = _ekstrak_segmen_landscape_40s(
+        ekstrak_ok, detail_ekstrak = _ekstrak_segmen_landscape_90s(
             tautan_youtube=tautan_youtube,
-            lokasi_mentah=berkas_landscape_40s,
+            lokasi_mentah=berkas_landscape,
             waktu_mulai_presisi=waktu_mulai_presisi,
             durasi_potong=durasi_potong,
+            job_id=kode_job,
+            durasi_sumber_perkiraan=durasi_sumber_perkiraan,
         )
         if not ekstrak_ok:
-            return False, "Gagal mengekstrak segmen sumber 40 detik dari YouTube."
+            pesan_gagal = f"Gagal mengekstrak segmen 90 detik YouTube: {detail_ekstrak}"
+            print(f"[SmartCut ERROR] {pesan_gagal}", flush=True)
+            return False, pesan_gagal
 
+        nama_berkas_ass = ""
+        if tambah_subtitle:
+            cues_aktif = list(subtitle_cues or [])
+            if not cues_aktif:
+                cues_aktif = _ekstrak_cue_cadangan_ytdlp(
+                    tautan_youtube=tautan_youtube,
+                    folder_kerja=folder_kerja,
+                    job_id=kode_job,
+                    mulai_klip=waktu_mulai_presisi,
+                    durasi_potong=durasi_potong,
+                    terjemahkan_id=terjemahkan_id,
+                )
+            nama_berkas_ass, berkas_sub_dibuat = _buat_berkas_subtitle_klip(
+                folder_kerja=folder_kerja,
+                job_id=kode_job,
+                subtitle_cues=cues_aktif,
+                teks_cadangan=teks_subtitle,
+                terjemahkan_id=terjemahkan_id,
+                durasi_potong=durasi_potong,
+                gaya_subtitle=gaya_subtitle,
+            )
+            berkas_sementara_lain.extend(berkas_sub_dibuat)
+
+        daftar_overlay = _susun_filter_overlay_portrait(
+            pakai_watermark=pakai_watermark,
+            tambah_subtitle=tambah_subtitle,
+            terjemahkan_id=terjemahkan_id,
+            teks_subtitle=teks_subtitle,
+            durasi_potong=durasi_potong,
+            nama_berkas_ass=nama_berkas_ass,
+        )
+        filter_overlay_str = ",".join(daftar_overlay)
+
+        catatan_ai = ""
         tracker_siap, _ = cek_ketersediaan_tracker()
         if tracker_siap:
             berhasil_ai, pesan_ai = reframe_portrait_active_speaker(
-                jalur_input_mp4=berkas_landscape_40s,
-                jalur_output_mp4=lokasi_keluaran,
+                jalur_input_mp4=berkas_landscape,
+                jalur_output_mp4=os.path.abspath(lokasi_keluaran),
                 path_ffmpeg=PATH_FFMPEG,
                 durasi_detik=durasi_potong,
                 filter_overlay_tambahan=filter_overlay_str,
                 folder_model=FOLDER_MODEL_AI,
+                dir_kerja=folder_kerja,
+                job_id=kode_job,
             )
             if berhasil_ai:
                 return True, pesan_ai
+            catatan_ai = pesan_ai
+            print(f"[SmartCut WARN] Fallback ke Center Crop karena reframing gagal: {pesan_ai}", flush=True)
 
-        # Fallback aman: Safe-Area Center Crop 9:16 (buang 14% bawah & 6% atas bila landscape) -> 1080x1920
+        # Fallback aman: Safe-Area Center Crop 9:16 + Bottom Gradient + Hardsub ASS (cwd=folder_kerja)
         daftar_filter_center = [
             "crop=w=iw:h='if(gte(iw/ih\\,1.0)\\,trunc(ih*0.80/2)*2\\,ih)':x=0:y='if(gte(iw/ih\\,1.0)\\,trunc(ih*0.06/2)*2\\,0)'",
-            f"scale={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}:force_original_aspect_ratio=increase:flags=bicubic",
+            f"scale={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}:force_original_aspect_ratio=increase:flags=fast_bilinear",
             f"crop={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}",
             "setsar=1",
         ] + daftar_overlay
+
+        with open(jalur_vf_center, "w", encoding="utf-8") as f_vfc:
+            f_vfc.write(",".join(daftar_filter_center))
+
         perintah_center = [
             PATH_FFMPEG,
             "-y",
             "-i",
-            berkas_landscape_40s,
+            os.path.abspath(berkas_landscape),
             "-t",
             str(durasi_potong),
-            "-vf",
-            ",".join(daftar_filter_center),
+            "-filter_script:v",
+            nama_vf_center,
             "-c:v",
             "libx264",
             "-preset",
@@ -703,21 +979,35 @@ def potong_video_vertikal(
             "copy",
             "-movflags",
             "+faststart",
-            lokasi_keluaran,
+            os.path.abspath(lokasi_keluaran),
         ]
-        hasil_center = subprocess.run(perintah_center, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=100)
+        hasil_center = subprocess.run(
+            perintah_center,
+            cwd=folder_kerja,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=360,
+        )
         if hasil_center.returncode == 0 and os.path.exists(lokasi_keluaran) and os.path.getsize(lokasi_keluaran) > 20000:
-            return True, "Sukses memotong segmen Portrait 9:16 (1080x1920 · Center Crop Fallback)"
-    except Exception as galat:
-        return False, f"Gagal merender klip Portrait 9:16: {str(galat)[:200]}"
-    finally:
-        if os.path.exists(berkas_landscape_40s):
-            try:
-                os.remove(berkas_landscape_40s)
-            except Exception:
-                pass
+            info_tambahan = f" (catatan AI: {catatan_ai[:80]})" if catatan_ai else ""
+            return True, f"Sukses memotong segmen Portrait 9:16 (1080x1920 · Center Crop Fallback){info_tambahan}"
 
-    return False, "Gagal merender video dari YouTube."
+        err_center = (hasil_center.stderr or b"").decode("utf-8", errors="ignore")[-300:]
+        pesan_err_akhir = f"FFmpeg Center Crop gagal (rc={hasil_center.returncode}): {err_center} | AI: {catatan_ai[:120]}"
+        print(f"[SmartCut ERROR] {pesan_err_akhir}", flush=True)
+        return False, pesan_err_akhir
+    except Exception as galat:
+        jejak = traceback.format_exc()[-300:]
+        pesan_exc = f"Exception render Portrait 9:16: {str(galat)[:180]} | {jejak}"
+        print(f"[SmartCut EXCEPTION] {pesan_exc}", flush=True)
+        return False, pesan_exc
+    finally:
+        for b_hapus in berkas_sementara_lain:
+            if b_hapus and os.path.exists(b_hapus):
+                try:
+                    os.remove(b_hapus)
+                except Exception:
+                    pass
 
 
 def proses_klip_latar_belakang(
@@ -729,10 +1019,12 @@ def proses_klip_latar_belakang(
     apakah_akun_free: bool,
     tambah_subtitle: bool,
     terjemahkan_id: bool,
+    gaya_subtitle: str = "bold",
 ):
     # FR-09, UC-07, UC-08: subtitle hanya untuk Premium; terjemahan wajib bergantung pada subtitle.
     tambah_subtitle = bool(tambah_subtitle) and not apakah_akun_free
     terjemahkan_id = bool(terjemahkan_id) and tambah_subtitle
+    kode_job = f"{id_klip}_{kode_video}_{uuid.uuid4().hex[:6]}"
     koneksi = buka_koneksi_db()
     kursor = koneksi.cursor()
     try:
@@ -743,15 +1035,17 @@ def proses_klip_latar_belakang(
             judul_video=judul_video,
             terjemahkan_id=terjemahkan_id,
         )
-        time.sleep(0.4)
+        time.sleep(0.2)
         durasi_ms_1 = int((time.time() - waktu_mulai_1) * 1000)
         sinyal_label = data_segmen.get("signal_source", "Heatmap + Viral Transcript")
         skor_label = data_segmen.get("viral_score", 0.85)
+        jml_cue = len(data_segmen.get("subtitle_cues") or [])
+        info_sub_log = f" | SubCue:{jml_cue}" if tambah_subtitle else ""
         kursor.execute(
             "INSERT INTO process_logs (clip_id, process_type, status, execution_time_ms) VALUES (?, ?, ?, ?)",
             (
                 id_klip,
-                f"1. Deteksi Segmen Viral 40s [{sinyal_label} | Skor {skor_label}] ({data_segmen['timestamp_str']})",
+                f"1. Deteksi Segmen Viral 90s [{sinyal_label} | Skor {skor_label}{info_sub_log}] ({data_segmen['timestamp_str']})",
                 "Success",
                 durasi_ms_1,
             ),
@@ -772,13 +1066,17 @@ def proses_klip_latar_belakang(
             tambah_subtitle=tambah_subtitle,
             terjemahkan_id=terjemahkan_id,
             teks_subtitle=data_segmen.get("transcript", ""),
+            subtitle_cues=data_segmen.get("subtitle_cues") or [],
+            gaya_subtitle=gaya_subtitle,
+            job_id=kode_job,
+            durasi_sumber_perkiraan=int(data_segmen.get("source_duration") or durasi_detik or 0),
         )
         durasi_ms_2 = int((time.time() - waktu_mulai_2) * 1000)
 
         if berhasil:
             kursor.execute(
                 "INSERT INTO process_logs (clip_id, process_type, status, execution_time_ms) VALUES (?, ?, ?, ?)",
-                (id_klip, "2. Ekstraksi Segmen Landscape 40s & Sinkronisasi Audio (yt-dlp)", "Success", durasi_ms_2 // 2),
+                (id_klip, "2. Ekstraksi Segmen Landscape 90s & Sinkronisasi Audio (yt-dlp)", "Success", durasi_ms_2 // 2),
             )
             kursor.execute(
                 "INSERT INTO process_logs (clip_id, process_type, status, execution_time_ms) VALUES (?, ?, ?, ?)",
@@ -826,11 +1124,13 @@ def proses_klip_latar_belakang(
                     )
         koneksi.commit()
     except Exception as galat_latar:
+        detail_tb = f"{str(galat_latar)[:220]} | {traceback.format_exc()[-260:]}"
+        print(f"[SmartCut WORKER EXCEPTION] clip_id={id_klip}: {detail_tb}", flush=True)
         try:
             kursor.execute("UPDATE video_clips SET status_process = 'Failed' WHERE clip_id = ?", (id_klip,))
             kursor.execute(
                 "INSERT INTO process_logs (clip_id, process_type, status, error_message, execution_time_ms) VALUES (?, ?, ?, ?, ?)",
-                (id_klip, "Ekstraksi & Render FFMPEG", "Failed", str(galat_latar)[:200], 0),
+                (id_klip, "Ekstraksi & Render FFMPEG", "Failed", detail_tb, 0),
             )
             if apakah_akun_free:
                 kursor.execute("SELECT user_id FROM video_clips WHERE clip_id = ?", (id_klip,))
@@ -1870,6 +2170,9 @@ async def app(scope, receive, send):
         tautan_input = muatan.get("youtube_url") or ""
         opsi_subtitle = bool(muatan.get("add_subtitle", False))
         opsi_terjemah = bool(muatan.get("translate_id", False))
+        gaya_sub_input = str(muatan.get("subtitle_style") or "bold").strip().lower()
+        if gaya_sub_input not in ("clean", "bold", "karaoke"):
+            gaya_sub_input = "bold"
         # Kunci paksa aspek rasio output selalu Portrait 9:16 (abaikan opsi landscape dari klien)
         rasio_output = "9:16"
 
@@ -1902,7 +2205,7 @@ async def app(scope, receive, send):
         kursor.execute(
             """
             INSERT INTO video_clips (user_id, youtube_url, video_title, thumbnail_url, status_process, segment_timestamp, has_watermark, has_subtitle, subtitle_lang)
-            VALUES (?, ?, ?, ?, 'Processing', '00:00 - 00:40 (40 Detik)', ?, ?, ?)
+            VALUES (?, ?, ?, ?, 'Processing', '00:00 - 01:30 (90 Detik)', ?, ?, ?)
             """,
             (
                 data_pengguna["user_id"],
@@ -1933,6 +2236,7 @@ async def app(scope, receive, send):
                 apakah_free,
                 opsi_subtitle,
                 opsi_terjemah,
+                gaya_sub_input,
             ),
             daemon=True,
         )

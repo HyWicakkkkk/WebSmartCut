@@ -3,9 +3,10 @@ import html
 import json
 import subprocess
 import urllib.request
+import urllib.parse
 import yt_dlp
 
-DURASI_KLIP_WAJIB = 40
+DURASI_KLIP_WAJIB = 90
 
 KATA_HOOK = {
     "kenapa", "mengapa", "bagaimana", "rahasia", "ternyata", "fakta", "kesalahan",
@@ -60,7 +61,13 @@ def _bersihkan_teks_caption(teks: str) -> str:
     return teks
 
 
-def _unduh_teks_url(url: str, batas_detik: int = 6) -> str:
+def _unduh_teks_url(url: str, pengekstrak=None, batas_detik: int = 8) -> str:
+    if pengekstrak is not None:
+        try:
+            with pengekstrak.urlopen(url) as respon_ydl:
+                return respon_ydl.read().decode("utf-8", errors="ignore")
+        except Exception:
+            pass
     permintaan = urllib.request.Request(
         url,
         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
@@ -121,38 +128,163 @@ def _parse_caption_vtt(isi_teks: str) -> list[dict]:
     return daftar_cue
 
 
-def _ambil_cue_transkrip_youtube(info_ekstrak: dict) -> list[dict]:
-    prioritas_bahasa = ["id", "id-ID", "en", "en-US", "en-orig"]
-    sumber_kandidat = [
-        info_ekstrak.get("subtitles") or {},
-        info_ekstrak.get("automatic_captions") or {},
-    ]
+def _ambil_cue_transkrip_youtube(
+    info_ekstrak: dict,
+    pengekstrak=None,
+    minta_indonesia: bool = False,
+) -> tuple[list[dict], str]:
+    bhs_asli = (info_ekstrak.get("language") or "").strip()
+    kode_dasar_asli = bhs_asli.split("-")[0].lower() if bhs_asli else ""
+    sub_manual = info_ekstrak.get("subtitles") or {}
+    sub_otomatis = info_ekstrak.get("automatic_captions") or {}
 
-    for kamus_sub in sumber_kandidat:
+    def _coba_ambil(kamus_sub: dict, daftar_kode: list[str]) -> tuple[list[dict], str]:
         if not isinstance(kamus_sub, dict) or not kamus_sub:
-            continue
-        urutan_kode = [b for b in prioritas_bahasa if b in kamus_sub]
-        for kode_lain in kamus_sub.keys():
-            if kode_lain not in urutan_kode and not kode_lain.endswith("-orig"):
-                urutan_kode.append(kode_lain)
-
-        for kode_bhs in urutan_kode[:3]:
+            return [], ""
+        for kode_bhs in daftar_kode:
+            if kode_bhs not in kamus_sub:
+                continue
             daftar_format = kamus_sub.get(kode_bhs) or []
             for ext_pilihan in ("json3", "vtt"):
                 for item_fmt in daftar_format:
                     if item_fmt.get("ext") == ext_pilihan and item_fmt.get("url"):
                         try:
-                            mentah = _unduh_teks_url(item_fmt["url"])
+                            mentah = _unduh_teks_url(item_fmt["url"], pengekstrak=pengekstrak)
                             cues = (
                                 _parse_caption_json3(mentah)
                                 if ext_pilihan == "json3"
                                 else _parse_caption_vtt(mentah)
                             )
                             if len(cues) >= 3:
-                                return cues
+                                return cues, kode_bhs.lower()
                         except Exception:
                             continue
-    return []
+        return [], ""
+
+    if minta_indonesia:
+        # Prioritaskan track Bahasa Indonesia (manual lalu otomatis)
+        for sumber in (sub_manual, sub_otomatis):
+            cues_id, kode_id = _coba_ambil(sumber, ["id", "id-ID", "ind"])
+            if cues_id:
+                return cues_id, kode_id
+
+    # Ambil bahasa asli video terlebih dahulu agar transkrip akurat
+    kandidat_asli = []
+    if bhs_asli:
+        kandidat_asli.extend([bhs_asli, f"{bhs_asli}-orig"])
+    if kode_dasar_asli and kode_dasar_asli not in kandidat_asli:
+        kandidat_asli.extend([kode_dasar_asli, f"{kode_dasar_asli}-orig"])
+    for b_umum in ("id", "id-ID", "en", "en-US", "en-orig"):
+        if b_umum not in kandidat_asli:
+            kandidat_asli.append(b_umum)
+
+    for sumber in (sub_manual, sub_otomatis):
+        semua_kunci = list(kandidat_asli)
+        if isinstance(sumber, dict):
+            for k_lain in sumber.keys():
+                if k_lain not in semua_kunci:
+                    semua_kunci.append(k_lain)
+        cues_ok, kode_ok = _coba_ambil(sumber, semua_kunci[:8])
+        if cues_ok:
+            return cues_ok, kode_ok
+
+    return [], ""
+
+
+def terjemahkan_teks_ke_indonesia(teks: str, batas_detik: int = 7) -> str:
+    teks_bersih = (teks or "").strip()
+    if not teks_bersih:
+        return ""
+    try:
+        q_aman = urllib.parse.quote(teks_bersih)
+        url_tr = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=id&dt=t&q={q_aman}"
+        permintaan = urllib.request.Request(
+            url_tr,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+        )
+        with urllib.request.urlopen(permintaan, timeout=batas_detik) as respon:
+            data = json.loads(respon.read().decode("utf-8", errors="ignore"))
+            if isinstance(data, list) and data and isinstance(data[0], list):
+                hasil = "".join(seg[0] for seg in data[0] if isinstance(seg, list) and seg and seg[0])
+                if hasil.strip():
+                    return hasil.strip()
+    except Exception:
+        pass
+    return teks_bersih
+
+
+def susun_cue_subtitle_klip(
+    daftar_cue_mentah: list[dict],
+    mulai_klip: float,
+    durasi_klip: int = DURASI_KLIP_WAJIB,
+    terjemahkan_id: bool = False,
+    kode_bahasa_sumber: str = "",
+) -> list[dict]:
+    """
+    Potong, rapikan durasi, pecah kalimat panjang menjadi cue pendek (maks ~9 kata)
+    selaras rentang 0..durasi_klip detik, dan terjemahkan ke Bahasa Indonesia bila diminta.
+    """
+    selesai_klip = mulai_klip + float(durasi_klip)
+    potongan_awal = []
+    for cue in daftar_cue_mentah or []:
+        c_s = float(cue.get("start", 0.0))
+        c_e = float(cue.get("end", c_s + 2.0))
+        teks = _bersihkan_teks_caption(cue.get("text", ""))
+        if not teks or c_e <= (mulai_klip + 0.05) or c_s >= (selesai_klip - 0.05):
+            continue
+        rel_s = max(0.0, c_s - mulai_klip)
+        rel_e = min(float(durasi_klip), c_e - mulai_klip)
+        if rel_e - rel_s < 0.25:
+            rel_e = min(float(durasi_klip), rel_s + 1.2)
+        if potongan_awal and teks.lower() == potongan_awal[-1]["text"].lower():
+            potongan_awal[-1]["end"] = max(potongan_awal[-1]["end"], rel_e)
+        else:
+            potongan_awal.append({"start": round(rel_s, 2), "end": round(rel_e, 2), "text": teks})
+
+    if not potongan_awal:
+        return []
+
+    # Terjemahkan ke Bahasa Indonesia per batch bila bahasa sumber bukan Indonesia
+    sudah_id = kode_bahasa_sumber.startswith("id") or kode_bahasa_sumber.startswith("ind")
+    if terjemahkan_id and not sudah_id:
+        ukuran_batch = 12
+        pemisah = "\n|||\n"
+        for idx_b in range(0, len(potongan_awal), ukuran_batch):
+            sub_batch = potongan_awal[idx_b : idx_b + ukuran_batch]
+            gabung_asal = pemisah.join(item["text"] for item in sub_batch)
+            hasil_batch = terjemahkan_teks_ke_indonesia(gabung_asal)
+            pecahan = [b.strip() for b in re.split(r"\s*\|\|\|\s*", hasil_batch)]
+            if len(pecahan) == len(sub_batch):
+                for item_c, teks_id in zip(sub_batch, pecahan):
+                    if teks_id:
+                        item_c["text"] = teks_id
+            else:
+                for item_c in sub_batch:
+                    item_c["text"] = terjemahkan_teks_ke_indonesia(item_c["text"], batas_detik=4)
+
+    # Pecah cue yang terlalu panjang menjadi segmen proporsional (~8 kata) & cegah tumpang tindih
+    cue_rapi = []
+    for idx, item in enumerate(potongan_awal):
+        batas_berikut = potongan_awal[idx + 1]["start"] if (idx + 1) < len(potongan_awal) else float(durasi_klip)
+        akhir_aman = min(float(durasi_klip), item["end"], max(item["start"] + 0.45, batas_berikut - 0.04))
+        kata_list = item["text"].split()
+        if len(kata_list) <= 10:
+            cue_rapi.append({"start": round(item["start"], 2), "end": round(akhir_aman, 2), "text": item["text"]})
+        else:
+            jml_pecah = max(2, (len(kata_list) + 8) // 9)
+            per_bagian = max(1, (len(kata_list) + jml_pecah - 1) // jml_pecah)
+            total_dur = max(0.6, akhir_aman - item["start"])
+            for p_i in range(jml_pecah):
+                sub_kata = kata_list[p_i * per_bagian : (p_i + 1) * per_bagian]
+                if not sub_kata:
+                    continue
+                s_sub = item["start"] + (p_i / float(jml_pecah)) * total_dur
+                e_sub = item["start"] + ((p_i + 1) / float(jml_pecah)) * total_dur
+                cue_rapi.append(
+                    {"start": round(s_sub, 2), "end": round(max(s_sub + 0.35, e_sub - 0.02), 2), "text": " ".join(sub_kata)}
+                )
+
+    return cue_rapi
 
 
 def susun_kalimat_utuh(daftar_cue: list[dict]) -> list[dict]:
@@ -393,7 +525,7 @@ def _skor_kerapian_batas_kalimat(kalimat_list: list[dict], mulai: float, selesai
     return min(1.0, 0.45 * skor_awal + 0.45 * skor_akhir + bonus_utuh)
 
 
-def pilih_segmen_viral_40_detik(
+def pilih_segmen_viral(
     kode_video: str,
     durasi_total: int,
     judul_video: str,
@@ -403,11 +535,13 @@ def pilih_segmen_viral_40_detik(
 ) -> dict:
     durasi_target = DURASI_KLIP_WAJIB
     daftar_heatmap = []
+    cues_mentah = []
+    kode_bahasa_sub = ""
     kalimat_list = []
     url_audio_fallback = ""
 
     try:
-        opsi_info = {"quiet": True, "no_warnings": True, "skip_download": True, "socket_timeout": 9}
+        opsi_info = {"quiet": True, "no_warnings": True, "skip_download": True, "socket_timeout": 12}
         with yt_dlp.YoutubeDL(opsi_info) as pengekstrak:
             info_ekstrak = pengekstrak.extract_info(f"https://www.youtube.com/watch?v={kode_video}", download=False)
             if info_ekstrak:
@@ -417,9 +551,13 @@ def pilih_segmen_viral_40_detik(
                 hm = info_ekstrak.get("heatmap")
                 if isinstance(hm, list) and len(hm) > 0:
                     daftar_heatmap = hm
-                cues = _ambil_cue_transkrip_youtube(info_ekstrak)
-                if cues:
-                    kalimat_list = susun_kalimat_utuh(cues)
+                cues_mentah, kode_bahasa_sub = _ambil_cue_transkrip_youtube(
+                    info_ekstrak,
+                    pengekstrak=pengekstrak,
+                    minta_indonesia=terjemahkan_id,
+                )
+                if cues_mentah:
+                    kalimat_list = susun_kalimat_utuh(cues_mentah)
                 if not daftar_heatmap and not kalimat_list:
                     for fmt in info_ekstrak.get("formats") or []:
                         if fmt.get("acodec") != "none" and fmt.get("vcodec") == "none" and fmt.get("url"):
@@ -428,11 +566,11 @@ def pilih_segmen_viral_40_detik(
     except Exception:
         pass
 
-    # Jika durasi sumber <= 40 detik, mulai dari 0 dengan durasi tepat 40 detik
+    # Jika durasi sumber <= 90 detik, mulai dari 0 dengan durasi tepat 90 detik
     if durasi_total <= durasi_target:
         detik_mulai = 0
         detik_selesai = durasi_target
-        sinyal_utama = "Short Source Padded (40s)"
+        sinyal_utama = f"Short Source Padded ({durasi_target}s)"
         skor_akhir = 0.75
         mulai_presisi = 0.0
     else:
@@ -447,12 +585,12 @@ def pilih_segmen_viral_40_detik(
             hm_terurut = sorted(daftar_heatmap, key=lambda x: float(x.get("value", 0.0)), reverse=True)
             for puncak in hm_terurut[:6]:
                 t_awal = float(puncak.get("start_time", 0.0))
-                for geser in (-10.0, -6.0, -3.0, 0.0, 3.0):
+                for geser in (-25.0, -15.0, -8.0, 0.0, 5.0):
                     kand = max(0.0, min(batas_maks_mulai, t_awal + geser))
                     kandidat_set.add(round(kand, 2))
 
         if not kandidat_set:
-            langkah_grid = max(4.0, batas_maks_mulai / 24.0)
+            langkah_grid = max(5.0, batas_maks_mulai / 24.0)
             posisi = min(10.0, batas_maks_mulai)
             while posisi <= batas_maks_mulai:
                 kandidat_set.add(round(posisi, 2))
@@ -472,9 +610,9 @@ def pilih_segmen_viral_40_detik(
                 skor_tr = _skor_transkrip_viral_jendela(kalimat_list, m_uji, s_uji) if punya_transkrip else 0.0
                 skor_batas = _skor_kerapian_batas_kalimat(kalimat_list, m_uji, s_uji) if punya_transkrip else 0.5
 
-                # Hindari 3% awal intro / 4% akhir outro bila video panjang (> 180s)
+                # Hindari 3% awal intro / 4% akhir outro bila video panjang (> 240s)
                 penalti_tepi = 0.0
-                if durasi_total > 180:
+                if durasi_total > 240:
                     if m_uji < durasi_total * 0.03 or s_uji > durasi_total * 0.96:
                         penalti_tepi = 0.10
 
@@ -494,7 +632,7 @@ def pilih_segmen_viral_40_detik(
                 jendela_halus = [
                     max(0.0, min(batas_maks_mulai, k["start"] - 0.15))
                     for k in kalimat_list
-                    if abs(k["start"] - terbaik_mulai) <= 8.0 and (k["start"] - 0.15) <= batas_maks_mulai
+                    if abs(k["start"] - terbaik_mulai) <= 12.0 and (k["start"] - 0.15) <= batas_maks_mulai
                 ]
                 for m_snap in jendela_halus:
                     s_snap = m_snap + durasi_target
@@ -521,7 +659,6 @@ def pilih_segmen_viral_40_detik(
             else:
                 sinyal_utama = "Viral Transcript & Sentence Alignment"
         else:
-            # Fallback otomatis ke analisis puncak energi audio (atau deterministik jika offline)
             detik_audio = _pindai_puncak_energi_audio(path_ffmpeg, url_audio_fallback, durasi_total)
             if detik_audio is not None:
                 mulai_presisi = round(max(0.0, min(batas_maks_mulai, detik_audio)), 2)
@@ -541,31 +678,29 @@ def pilih_segmen_viral_40_detik(
     fmt_fn = format_waktu_fn or (lambda d: f"{int(d)//60:02d}:{int(d)%60:02d}")
     label_rentang = f"{fmt_fn(detik_mulai)} - {fmt_fn(detik_selesai)} ({durasi_target} Detik)"
 
-    # Susun teks transkrip utuh dari kalimat yang berada di dalam jendela 40 detik
-    kalimat_terpilih = [
-        k["text"]
-        for k in kalimat_list
-        if k["start"] >= (mulai_presisi - 0.4) and k["end"] <= (mulai_presisi + durasi_target + 0.6)
-    ]
-    if not kalimat_terpilih and kalimat_list:
+    subtitle_cues = susun_cue_subtitle_klip(
+        daftar_cue_mentah=cues_mentah,
+        mulai_klip=mulai_presisi,
+        durasi_klip=durasi_target,
+        terjemahkan_id=terjemahkan_id,
+        kode_bahasa_sumber=kode_bahasa_sub,
+    )
+
+    if subtitle_cues:
+        ringkasan_teks = " ".join(c["text"] for c in subtitle_cues).strip()
+    else:
         kalimat_terpilih = [
             k["text"]
             for k in kalimat_list
-            if k["end"] > mulai_presisi and k["start"] < (mulai_presisi + durasi_target - 1.0)
+            if k["end"] > mulai_presisi and k["start"] < (mulai_presisi + durasi_target - 0.5)
         ]
-
-    if kalimat_terpilih:
-        teks_inti = " ".join(kalimat_terpilih).strip()
-        if terjemahkan_id:
-            ringkasan_teks = f"[ID] {teks_inti}"
-        else:
-            ringkasan_teks = teks_inti
-    else:
-        if terjemahkan_id:
+        if kalimat_terpilih:
+            teks_inti = " ".join(kalimat_terpilih).strip()
+            ringkasan_teks = terjemahkan_teks_ke_indonesia(teks_inti) if terjemahkan_id else teks_inti
+        elif terjemahkan_id:
             ringkasan_teks = (
                 f"Segmen diambil pada rentang {fmt_fn(detik_mulai)} - {fmt_fn(detik_selesai)} "
-                f"({durasi_target} detik, sumber: {sinyal_utama}) pada video \"{judul_video}\". "
-                f"Teks terjemahan Bahasa Indonesia disinkronkan secara utuh."
+                f"({durasi_target} detik, sumber: {sinyal_utama}) pada video \"{judul_video}\"."
             )
         else:
             ringkasan_teks = (
@@ -578,8 +713,14 @@ def pilih_segmen_viral_40_detik(
         "exact_start_sec": mulai_presisi,
         "end_sec": detik_selesai,
         "clip_duration": durasi_target,
+        "source_duration": durasi_total,
         "timestamp_str": label_rentang,
         "transcript": ringkasan_teks,
+        "subtitle_cues": subtitle_cues,
+        "subtitle_source_lang": kode_bahasa_sub,
         "viral_score": skor_akhir,
         "signal_source": sinyal_utama,
     }
+
+
+pilih_segmen_viral_40_detik = pilih_segmen_viral

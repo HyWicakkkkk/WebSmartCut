@@ -1,5 +1,7 @@
 import os
 import math
+import uuid
+import traceback
 import subprocess
 from collections import deque
 
@@ -104,6 +106,7 @@ class _DetektorWajahMediaPipe:
         self._landmarker_tasks = None
         self._haar = None
         self._abu_sebelumnya = None
+        self._hitung_kosong_mesh = 0
 
         try:
             import mediapipe as mp
@@ -168,7 +171,7 @@ class _DetektorWajahMediaPipe:
     def deteksi(self, frame_bgr) -> list[dict]:
         cv2 = self._cv2
         tinggi, lebar = frame_bgr.shape[:2]
-        lebar_kecil = 480
+        lebar_kecil = 426
         skala = lebar_kecil / float(max(lebar, 1))
         if skala < 1.0:
             tinggi_kecil = max(160, int(round(tinggi * skala)))
@@ -183,36 +186,39 @@ class _DetektorWajahMediaPipe:
             frame_rgb = cv2.cvtColor(frame_uji, cv2.COLOR_BGR2RGB)
             hasil = self._face_mesh.process(frame_rgb)
             if hasil and hasil.multi_face_landmarks:
+                self._hitung_kosong_mesh = 0
                 for wajah_lm in hasil.multi_face_landmarks:
                     info = _ekstrak_info_wajah_dari_landmark(wajah_lm.landmark)
                     info["mouth_motion"] = self._hitung_gerak_roi_mulut(abu, info["mouth_box"])
                     daftar_wajah.append(info)
             elif self._face_det is not None:
-                hasil_det = self._face_det.process(frame_rgb)
-                if hasil_det and hasil_det.detections:
-                    for det in hasil_det.detections:
-                        kotak = det.location_data.relative_bounding_box
-                        cx = min(1.0, max(0.0, kotak.xmin + kotak.width * 0.5))
-                        cy = min(1.0, max(0.0, kotak.ymin + kotak.height * 0.5))
-                        luas = max(0.005, kotak.width * kotak.height)
-                        kotak_m = (
-                            max(0.0, kotak.xmin + kotak.width * 0.22),
-                            max(0.0, kotak.ymin + kotak.height * 0.60),
-                            min(1.0, kotak.xmin + kotak.width * 0.78),
-                            min(1.0, kotak.ymin + kotak.height * 0.94),
-                        )
-                        gerak_m = self._hitung_gerak_roi_mulut(abu, kotak_m)
-                        daftar_wajah.append(
-                            {
-                                "cx": cx,
-                                "cy": cy,
-                                "min_y": max(0.0, float(kotak.ymin)),
-                                "max_y": min(1.0, float(kotak.ymin + kotak.height)),
-                                "area": luas,
-                                "mar": 0.0,
-                                "mouth_motion": gerak_m,
-                            }
-                        )
+                self._hitung_kosong_mesh += 1
+                if self._hitung_kosong_mesh % 3 == 1:
+                    hasil_det = self._face_det.process(frame_rgb)
+                    if hasil_det and hasil_det.detections:
+                        for det in hasil_det.detections:
+                            kotak = det.location_data.relative_bounding_box
+                            cx = min(1.0, max(0.0, kotak.xmin + kotak.width * 0.5))
+                            cy = min(1.0, max(0.0, kotak.ymin + kotak.height * 0.5))
+                            luas = max(0.005, kotak.width * kotak.height)
+                            kotak_m = (
+                                max(0.0, kotak.xmin + kotak.width * 0.22),
+                                max(0.0, kotak.ymin + kotak.height * 0.60),
+                                min(1.0, kotak.xmin + kotak.width * 0.78),
+                                min(1.0, kotak.ymin + kotak.height * 0.94),
+                            )
+                            gerak_m = self._hitung_gerak_roi_mulut(abu, kotak_m)
+                            daftar_wajah.append(
+                                {
+                                    "cx": cx,
+                                    "cy": cy,
+                                    "min_y": max(0.0, float(kotak.ymin)),
+                                    "max_y": min(1.0, float(kotak.ymin + kotak.height)),
+                                    "area": luas,
+                                    "mar": 0.0,
+                                    "mouth_motion": gerak_m,
+                                }
+                            )
             self._abu_sebelumnya = abu
             return daftar_wajah
 
@@ -507,9 +513,9 @@ def _bangun_ekspresi_crop_x(
     lebar_src: int,
     lebar_crop: float,
     durasi_detik: int,
-    interval_sampel: float = 0.4,
+    interval_sampel: float = 0.5,
 ) -> str:
-    """Bangun ekspresi FFmpeg crop x(t) piecewise-linear tanpa nesting agar evaluasi cepat & bebas jitter."""
+    """Bangun ekspresi FFmpeg crop x(t) piecewise-linear terkompresi agar ringan pada klip 90 detik."""
     maks_x = max(0.0, float(lebar_src) - lebar_crop)
     if maks_x <= 1.0 or not lintasan_cx:
         return f"{maks_x * 0.5:.1f}"
@@ -518,30 +524,44 @@ def _bangun_ekspresi_crop_x(
         return max(0.0, min(maks_x, (cx_norm * lebar_src) - (lebar_crop * 0.5)))
 
     langkah = max(1, int(round(fps * interval_sampel)))
-    titik = []
+    titik_mentah = []
     for idx in range(0, len(lintasan_cx), langkah):
-        titik.append((idx / fps, cx_ke_x(lintasan_cx[idx])))
+        titik_mentah.append((idx / fps, cx_ke_x(lintasan_cx[idx])))
     waktu_akhir = max(float(durasi_detik), (len(lintasan_cx) - 1) / fps)
-    if not titik or titik[-1][0] < waktu_akhir - 0.05:
-        titik.append((waktu_akhir, cx_ke_x(lintasan_cx[-1])))
+    if not titik_mentah or titik_mentah[-1][0] < waktu_akhir - 0.05:
+        titik_mentah.append((waktu_akhir, cx_ke_x(lintasan_cx[-1])))
 
-    if len(titik) == 1:
-        return f"{titik[0][1]:.1f}"
+    if len(titik_mentah) == 1:
+        return f"{titik_mentah[0][1]:.1f}"
+
+    # Gabungkan segmen statis berurutan (akibat deadzone) agar ekspresi sangat ringkas
+    segmen_kompak = []
+    for i in range(len(titik_mentah) - 1):
+        t0, x0 = titik_mentah[i]
+        t1, x1 = titik_mentah[i + 1]
+        statis = abs(x1 - x0) < 1.5
+        if statis and segmen_kompak and segmen_kompak[-1][4]:
+            prev_t0, _, prev_x0, _, _ = segmen_kompak[-1]
+            if abs(x0 - prev_x0) < 1.5:
+                segmen_kompak[-1] = (prev_t0, t1, prev_x0, prev_x0, True)
+                continue
+        segmen_kompak.append((t0, t1, x0, x0 if statis else x1, statis))
+
+    if len(segmen_kompak) == 1 and segmen_kompak[0][4]:
+        return f"{segmen_kompak[0][2]:.1f}"
 
     suku = []
-    for i in range(len(titik) - 1):
-        t0, x0 = titik[i]
-        t1, x1 = titik[i + 1]
+    for t0, t1, x0, x1, statis in segmen_kompak:
         dt = max(0.01, t1 - t0)
         dx = x1 - x0
-        if abs(dx) < 1.2:
+        if statis or abs(dx) < 1.5:
             seg = f"{x0:.1f}"
         else:
             seg = f"({x0:.1f}+({dx:.2f})*(t-{t0:.2f})/{dt:.2f})"
-        # Gunakan gte(t,t0)*lt(t,t1) agar tepat 1 segmen aktif pada setiap timestamp
         suku.append(f"(gte(t,{t0:.2f})*lt(t,{t1:.2f})*{seg})")
 
-    t_akhir, x_akhir = titik[-1]
+    t_akhir = segmen_kompak[-1][1]
+    x_akhir = segmen_kompak[-1][3]
     suku.append(f"(gte(t,{t_akhir:.2f})*{x_akhir:.1f})")
     return "+".join(suku)
 
@@ -550,13 +570,16 @@ def reframe_portrait_active_speaker(
     jalur_input_mp4: str,
     jalur_output_mp4: str,
     path_ffmpeg: str,
-    durasi_detik: int = 40,
+    durasi_detik: int = 90,
     filter_overlay_tambahan: str = "",
     folder_model: str = "",
+    dir_kerja: str = "",
+    job_id: str = "",
 ) -> tuple[bool, str]:
     """
     Konversi video landscape ke Portrait 9:16 (1080x1920) dengan Active Speaker Tracking
-    (OpenCV + MediaPipe Face Mesh MAR) sambil mempertahankan sinkronisasi audio asli 100%.
+    (OpenCV + MediaPipe Face Mesh MAR) sambil mempertahankan sinkronisasi audio asli 100%
+    dan mengeksekusi burn-in subtitle (.ass) di tahap akhir.
     """
     try:
         import cv2
@@ -576,47 +599,53 @@ def reframe_portrait_active_speaker(
         cap.release()
         return False, "Dimensi video sumber tidak valid."
 
-    # Pindai ~10 fps pada frame 480px agar gerakan bibir cepat tetap tertangkap akurat
-    langkah_deteksi = max(1, int(round(fps / 10.0)))
+    # Pindai ~3.0 fps pada frame 426px agar sangat cepat dan hemat memori untuk klip 90 detik
+    langkah_deteksi = max(1, int(round(fps / 3.0)))
     detektor = _DetektorWajahMediaPipe(folder_model=folder_model or os.path.dirname(jalur_output_mp4))
     pelacak = PelacakPembicaraAktif(fps_analisis=fps / float(langkah_deteksi))
 
-    # TAHAP 1: Pindai wajah, batas kepala-dagu, & pergerakan bibir (MAR) sepanjang klip 40 detik
     target_mentah_per_frame = []
     catatan_batas_vertikal = []
     target_aktif = 0.5
+    target_sebelumnya = 0.5
     indeks_frame = 0
     indeks_analisis = 0
     maks_frame = int(round(fps * durasi_detik)) + int(round(fps * 0.5))
 
-    while indeks_frame < maks_frame:
-        berhasil_baca, frame = cap.read()
-        if not berhasil_baca or frame is None:
-            break
-        if indeks_frame % langkah_deteksi == 0:
-            daftar_wajah = detektor.deteksi(frame)
-            target_aktif = pelacak.perbarui(daftar_wajah, indeks_analisis)
-            for w in daftar_wajah:
-                if "min_y" in w and "max_y" in w:
-                    t_wajah = max(0.02, w["max_y"] - w["min_y"])
-                    # Tambah ruang mahkota kepala di atas dahi & ruang dagu di bawah bibir
-                    atas_kepala = max(0.0, w["min_y"] - (t_wajah * 0.32))
-                    bawah_dagu = min(1.0, w["max_y"] + (t_wajah * 0.10))
-                    catatan_batas_vertikal.append((atas_kepala, bawah_dagu))
-            indeks_analisis += 1
-        target_mentah_per_frame.append(target_aktif)
-        indeks_frame += 1
+    try:
+        while indeks_frame < maks_frame:
+            berhasil_baca, frame = cap.read()
+            if not berhasil_baca or frame is None:
+                break
+            if indeks_frame % langkah_deteksi == 0:
+                target_sebelumnya = target_aktif
+                daftar_wajah = detektor.deteksi(frame)
+                target_aktif = pelacak.perbarui(daftar_wajah, indeks_analisis)
+                for w in daftar_wajah:
+                    if "min_y" in w and "max_y" in w:
+                        t_wajah = max(0.02, w["max_y"] - w["min_y"])
+                        atas_kepala = max(0.0, w["min_y"] - (t_wajah * 0.32))
+                        bawah_dagu = min(1.0, w["max_y"] + (t_wajah * 0.10))
+                        catatan_batas_vertikal.append((atas_kepala, bawah_dagu))
+                indeks_analisis += 1
 
-    mode_detektor = detektor.mode
-    detektor.tutup()
-    cap.release()
+            # Interpolasi linier antar-sampel deteksi sebelum masuk ke spring-damper
+            fraksi = (indeks_frame % langkah_deteksi) / float(max(1, langkah_deteksi))
+            nilai_interp = target_sebelumnya + (target_aktif - target_sebelumnya) * fraksi
+            target_mentah_per_frame.append(nilai_interp)
+            indeks_frame += 1
+        mode_detektor = detektor.mode
+    except Exception as galat_scan:
+        return False, f" Kegagalan scan MediaPipe/OpenCV: {str(galat_scan)[:180]} | {traceback.format_exc()[-200:]}"
+    finally:
+        detektor.tutup()
+        cap.release()
 
     if not target_mentah_per_frame:
         return False, "Tidak ada frame yang dapat dibaca dari video sumber."
 
     lintasan_cx = haluskan_lintasan_kamera(target_mentah_per_frame, fps=fps, ambang_deadzone=0.045)
 
-    # Hitung jendela Safe-Area 9:16 (buang ~14% bawah hardsub bawaan & ~6% atas bila wajah aman)
     lebar_crop, tinggi_crop, y_awal = hitung_jendela_vertikal_aman(
         lebar_src=lebar_src,
         tinggi_src=tinggi_src,
@@ -634,40 +663,61 @@ def reframe_portrait_active_speaker(
 
     daftar_filter = [
         f"crop=w={lebar_crop}:h={tinggi_crop}:x='{ekspresi_x}':y={y_awal}",
-        f"scale={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}:flags=bicubic",
+        f"scale={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}:flags=fast_bilinear",
         "setsar=1",
     ]
     if filter_overlay_tambahan:
         daftar_filter.append(filter_overlay_tambahan)
 
-    # TAHAP 2: Render native FFmpeg crop+scale 1080x1920 + audio asli tersinkronisasi penuh
-    perintah_ffmpeg = [
-        path_ffmpeg,
-        "-y",
-        "-i",
-        jalur_input_mp4,
-        "-t",
-        str(durasi_detik),
-        "-vf",
-        ",".join(daftar_filter),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-crf",
-        "23",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "copy",
-        "-movflags",
-        "+faststart",
-        jalur_output_mp4,
-    ]
+    folder_eksekusi = os.path.abspath(dir_kerja or os.path.dirname(jalur_input_mp4))
+    os.makedirs(folder_eksekusi, exist_ok=True)
+    kode_unik = job_id or uuid.uuid4().hex[:8]
+    nama_berkas_vf = f"vf_reframe_{kode_unik}.txt"
+    jalur_berkas_vf = os.path.join(folder_eksekusi, nama_berkas_vf)
 
-    hasil = subprocess.run(perintah_ffmpeg, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-    if hasil.returncode == 0 and os.path.exists(jalur_output_mp4) and os.path.getsize(jalur_output_mp4) > 20000:
-        return True, f"Active Speaker Reframing 9:16 (1080x1920) sukses [{mode_detektor}]"
+    try:
+        with open(jalur_berkas_vf, "w", encoding="utf-8") as berkas_vf:
+            berkas_vf.write(",".join(daftar_filter))
 
-    pesan_err = (hasil.stderr or b"").decode("utf-8", errors="ignore")[-240:]
-    return False, f"Gagal merender Active Speaker 1080x1920: {pesan_err}"
+        perintah_ffmpeg = [
+            path_ffmpeg,
+            "-y",
+            "-i",
+            os.path.abspath(jalur_input_mp4),
+            "-t",
+            str(durasi_detik),
+            "-filter_script:v",
+            nama_berkas_vf,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "copy",
+            "-movflags",
+            "+faststart",
+            os.path.abspath(jalur_output_mp4),
+        ]
+
+        hasil = subprocess.run(
+            perintah_ffmpeg,
+            cwd=folder_eksekusi,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=360,
+        )
+        if hasil.returncode == 0 and os.path.exists(jalur_output_mp4) and os.path.getsize(jalur_output_mp4) > 20000:
+            return True, f"Active Speaker Reframing 9:16 (1080x1920) sukses [{mode_detektor}]"
+
+        pesan_err = (hasil.stderr or b"").decode("utf-8", errors="ignore")[-320:]
+        return False, f"Gagal merender Active Speaker 1080x1920 (rc={hasil.returncode}): {pesan_err}"
+    finally:
+        if os.path.exists(jalur_berkas_vf):
+            try:
+                os.remove(jalur_berkas_vf)
+            except Exception:
+                pass

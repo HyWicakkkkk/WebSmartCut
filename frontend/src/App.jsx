@@ -87,7 +87,7 @@ export default function App() {
   const [terjemahIndonesia, setTerjemahIndonesia] = useState(false);
   const [gayaSubtitle, setGayaSubtitle] = useState('bold'); // 'clean' | 'bold' | 'karaoke'
   const [waktuMulai, setWaktuMulai] = useState(0);
-  const [waktuSelesai, setWaktuSelesai] = useState(60);
+  const [waktuSelesai, setWaktuSelesai] = useState(90);
 
   // State Pemrosesan Klip & Riwayat
   const [sedangMemproses, setSedangMemproses] = useState(false);
@@ -210,7 +210,12 @@ export default function App() {
             muatProfilPengguna();
             muatRiwayatKlip();
             if (hasil.status_process === 'Completed') {
-              tampilkanNotifikasi('Klip video berhasil diproses & siap diunduh!');
+              tampilkanNotifikasi('Klip video 90 detik berhasil diproses & siap diunduh!');
+            } else if (hasil.status_process === 'Failed') {
+              const logGagal = (hasil.logs || []).find((l) => l.status === 'Failed' && l.error_message);
+              const detailGagal = logGagal ? logGagal.error_message.slice(0, 140) : 'Gagal memproses klip video.';
+              setPesanGalatTautan(detailGagal);
+              tampilkanNotifikasi(detailGagal);
             }
           }
         }
@@ -1441,7 +1446,7 @@ export default function App() {
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-semibold text-zinc-800">Preview Studio</span>
                         <span className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] font-mono text-zinc-500">
-                          9:16 · 1080×1920 (Portrait · 40s)
+                          9:16 · 1080×1920 (Portrait · 90s / 1m 30s)
                         </span>
                       </div>
                       <span className="text-[11px] font-mono text-zinc-400">
@@ -1453,6 +1458,7 @@ export default function App() {
                     <div className="relative aspect-video w-full bg-zinc-950 flex items-center justify-center overflow-hidden">
                       {klipAktif?.status_process === 'Completed' && (klipAktif.download_url || klipAktif.video_url) ? (
                         <video
+                          key={`${klipAktif.clip_id}-${klipAktif.has_subtitle}-${klipAktif.subtitle_lang}`}
                           src={`${ALAMAT_SERVER}${klipAktif.download_url || klipAktif.video_url}?token=${encodeURIComponent(tokenSesi)}`}
                           controls
                           className="size-full object-contain"
@@ -1461,9 +1467,13 @@ export default function App() {
                       ) : sedangMemproses ? (
                         <div className="text-center p-6 space-y-3">
                           <Loader2 className="size-8 text-[#004D3E] animate-spin mx-auto" />
-                          <p className="text-xs font-semibold text-white">Sedang Memproses Video...</p>
+                          <p className="text-xs font-semibold text-white">Sedang Memproses Video (1 Menit 30 Detik)...</p>
                           <p className="text-[11px] text-zinc-400 max-w-xs">
-                            AI sedang memotong video, menempelkan subtitle otomatis, dan memformat rasio.
+                            {pakaiSubtitle && dataPengguna?.account_status !== 'Free'
+                              ? terjemahIndonesia
+                                ? 'AI sedang memotong segmen 90 detik, melacak pembicara aktif 9:16, serta menerjemahkan & membakar subtitle Bahasa Indonesia.'
+                                : 'AI sedang memotong segmen 90 detik, melacak pembicara aktif 9:16, dan menempelkan subtitle otomatis.'
+                              : 'AI sedang memotong segmen viral 90 detik dan menyesuaikan kamera Portrait 9:16 mengikuti pembicara aktif.'}
                           </p>
                         </div>
                       ) : infoVideo?.video_id ? (
@@ -1510,7 +1520,7 @@ export default function App() {
                         <div>
                           <p className="text-xs font-bold text-zinc-900">Klip Video Siap Digunakan!</p>
                           <p className="text-[11px] text-zinc-600">
-                            Durasi: {klipAktif.duration_seconds || 40} detik ({klipAktif.segment_timestamp || 'Portrait 9:16'}) · Resolusi Full HD
+                            Durasi: {klipAktif.duration_seconds || 90} detik / 1 menit 30 detik ({klipAktif.segment_timestamp || 'Portrait 9:16'}) · Resolusi Full HD
                           </p>
                         </div>
                       </div>
@@ -1542,7 +1552,7 @@ export default function App() {
                       <div className="p-2.5 rounded-lg border border-[#004D3E] bg-[#004D3E]/5 text-[#004D3E] flex items-center justify-between">
                         <div>
                           <p className="text-xs font-bold">Portrait 9:16 (Shorts / TikTok / Reels)</p>
-                          <p className="text-[10px] text-zinc-500 mt-0.5">Format vertikal otomatis · Durasi tepat 40 detik</p>
+                          <p className="text-[10px] text-zinc-500 mt-0.5">Format vertikal otomatis · Durasi 1 menit 30 detik (90 detik)</p>
                         </div>
                         <span className="rounded bg-[#004D3E] px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
                           Aktif
@@ -1567,9 +1577,13 @@ export default function App() {
                         <button
                           type="button"
                           role="switch"
+                          aria-checked={pakaiSubtitle}
                           onClick={() => {
-                            setPakaiSubtitle(!pakaiSubtitle);
-                            if (pakaiSubtitle) setTerjemahIndonesia(false);
+                            setPakaiSubtitle((prev) => {
+                              const nilaiBaru = !prev;
+                              if (!nilaiBaru) setTerjemahIndonesia(false);
+                              return nilaiBaru;
+                            });
                           }}
                           disabled={apakahFree}
                           aria-disabled={apakahFree}
@@ -1600,7 +1614,8 @@ export default function App() {
                         <button
                           type="button"
                           role="switch"
-                          onClick={() => setTerjemahIndonesia(!terjemahIndonesia)}
+                          aria-checked={terjemahIndonesia}
+                          onClick={() => setTerjemahIndonesia((prev) => !prev)}
                           disabled={apakahFree || !pakaiSubtitle}
                           aria-disabled={apakahFree || !pakaiSubtitle}
                           className={`relative h-5 w-9 rounded-full transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
@@ -1749,7 +1764,7 @@ export default function App() {
                               {klip.video_title || klip.title || `Klip Video #${klip.clip_id}`}
                             </p>
                             <p className="text-[11px] text-zinc-400 font-mono mt-0.5">
-                              {klip.segment_timestamp || `${klip.duration_seconds || 40} detik`} · {klip.created_at || 'Baru saja'}
+                              {klip.segment_timestamp || `${klip.duration_seconds || 90} detik`} · {klip.created_at || 'Baru saja'}
                             </p>
                           </div>
                         </div>
@@ -1839,7 +1854,7 @@ export default function App() {
                             </div>
                           </td>
                           <td className="px-3 py-3 font-mono text-zinc-600">
-                            {klip.segment_timestamp || `${klip.duration_seconds || 40}s`}
+                            {klip.segment_timestamp || `${klip.duration_seconds || 90}s`}
                           </td>
                           <td className="px-3 py-3">
                             <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
