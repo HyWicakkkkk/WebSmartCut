@@ -1609,7 +1609,7 @@ export default function App() {
                               </span>
                             )}
                           </p>
-                          <p className="text-[10px] text-zinc-400">Terjemahkan audio asing ke ID</p>
+                          <p className="text-[10px] text-zinc-400">Terjemahkan teks subtitle ke Bahasa Indonesia</p>
                         </div>
                         <button
                           type="button"
