@@ -128,7 +128,7 @@ def siapkan_tabel_db():
         file_path VARCHAR(255),
         transcript_text TEXT,
         status_process VARCHAR(20) NOT NULL DEFAULT 'Processing',
-        segment_timestamp VARCHAR(50) DEFAULT '00:00 - 01:30 (90 Detik)',
+        segment_timestamp VARCHAR(50) DEFAULT '00:00 - 01:00 (Dinamis 40-90 Detik)',
         has_watermark INTEGER DEFAULT 1,
         has_subtitle INTEGER DEFAULT 0,
         subtitle_lang VARCHAR(10) DEFAULT 'orig',
@@ -656,7 +656,7 @@ def _ekstrak_segmen_landscape_90s(
     perlu_tpad = 0 < durasi_sumber_perkiraan < (durasi_potong + 2)
     bagian_tpad = f",tpad=stop_mode=clone:stop_duration={durasi_potong}" if perlu_tpad else ""
     filter_v_mentah = f"scale='min(1280,iw)':-2:flags=bilinear,setsar=1{bagian_tpad}"
-    filter_a_mentah = f"apad=whole_dur={durasi_potong},afade=t=out:st={durasi_potong - 0.35:.2f}:d=0.35"
+    filter_a_mentah = f"apad=whole_dur={durasi_potong:.2f},afade=t=out:st={max(0.5, durasi_potong - 0.35):.2f}:d=0.35"
     catatan_galat = []
 
     def _bangun_arg_header(fmt_dict: dict) -> list[str]:
@@ -700,11 +700,11 @@ def _ekstrak_segmen_landscape_90s(
                 "-i",
                 berkas_unduh,
                 "-t",
-                str(durasi_potong),
+                f"{durasi_potong:.2f}",
                 "-r",
                 "25",
                 "-vf",
-                f"scale='min(1280,iw)':-2:flags=bilinear,setsar=1,tpad=stop_mode=clone:stop_duration={durasi_potong}",
+                f"scale='min(1280,iw)':-2:flags=bilinear,setsar=1,tpad=stop_mode=clone:stop_duration={durasi_potong:.2f}",
                 "-af",
                 filter_a_mentah,
                 "-c:v",
@@ -870,8 +870,9 @@ def potong_video_vertikal(
     job_id: str = "",
     durasi_sumber_perkiraan: int = 0,
 ) -> tuple[bool, str]:
-    # Kunci paksa durasi tepat 90 detik (1 menit 30 detik) & format Portrait 9:16 Full HD (1080x1920)
-    durasi_potong = DURASI_KLIP_WAJIB
+    # Gunakan durasi dinamis 40-90 detik sesuai batas akhir topik (maks 90 detik)
+    durasi_potong = max(15.0, min(float(DURASI_KLIP_WAJIB), float(durasi_potong or DURASI_KLIP_WAJIB)))
+    durasi_bulat = int(round(durasi_potong))
     waktu_mulai_presisi = max(0.0, float(detik_mulai))
     kode_job = job_id or f"{kode_video}_{uuid.uuid4().hex[:8]}"
     folder_kerja = os.path.abspath(FOLDER_SEMENTARA)
@@ -914,7 +915,7 @@ def potong_video_vertikal(
                 subtitle_cues=cues_aktif,
                 teks_cadangan=teks_subtitle,
                 terjemahkan_id=terjemahkan_id,
-                durasi_potong=durasi_potong,
+                durasi_potong=durasi_bulat,
                 gaya_subtitle=gaya_subtitle,
             )
             berkas_sementara_lain.extend(berkas_sub_dibuat)
@@ -924,7 +925,7 @@ def potong_video_vertikal(
             tambah_subtitle=tambah_subtitle,
             terjemahkan_id=terjemahkan_id,
             teks_subtitle=teks_subtitle,
-            durasi_potong=durasi_potong,
+            durasi_potong=durasi_bulat,
             nama_berkas_ass=nama_berkas_ass,
         )
         filter_overlay_str = ",".join(daftar_overlay)
@@ -964,7 +965,7 @@ def potong_video_vertikal(
             "-i",
             os.path.abspath(berkas_landscape),
             "-t",
-            str(durasi_potong),
+            f"{durasi_potong:.2f}",
             "-filter_script:v",
             nama_vf_center,
             "-c:v",
@@ -1045,7 +1046,7 @@ def proses_klip_latar_belakang(
             "INSERT INTO process_logs (clip_id, process_type, status, execution_time_ms) VALUES (?, ?, ?, ?)",
             (
                 id_klip,
-                f"1. Deteksi Segmen Viral 90s [{sinyal_label} | Skor {skor_label}{info_sub_log}] ({data_segmen['timestamp_str']})",
+                f"1. Deteksi Segmen Viral Dinamis [{sinyal_label} | Skor {skor_label}{info_sub_log}] ({data_segmen['timestamp_str']})",
                 "Success",
                 durasi_ms_1,
             ),
@@ -1061,7 +1062,7 @@ def proses_klip_latar_belakang(
             tautan_youtube=tautan_youtube,
             lokasi_keluaran=lokasi_simpan,
             detik_mulai=data_segmen.get("exact_start_sec", data_segmen["start_sec"]),
-            durasi_potong=DURASI_KLIP_WAJIB,
+            durasi_potong=data_segmen.get("exact_clip_duration", data_segmen.get("clip_duration", DURASI_KLIP_WAJIB)),
             pakai_watermark=apakah_akun_free,
             tambah_subtitle=tambah_subtitle,
             terjemahkan_id=terjemahkan_id,
@@ -1156,7 +1157,8 @@ def susun_data_klip(koneksi, baris_klip) -> dict:
     daftar_log = [dict(baris) for baris in kursor.fetchall()]
     objek_klip = dict(baris_klip)
     objek_klip["aspect_ratio"] = "9:16"
-    objek_klip["duration_seconds"] = DURASI_KLIP_WAJIB
+    cocok_dur = re.search(r"\((\d+)\s*Detik\)", str(objek_klip.get("segment_timestamp") or ""))
+    objek_klip["duration_seconds"] = int(cocok_dur.group(1)) if cocok_dur else DURASI_KLIP_WAJIB
     objek_klip["download_url"] = f"/api/videos/download/{objek_klip['clip_id']}" if objek_klip.get("file_path") else None
     objek_klip["logs"] = daftar_log
     return objek_klip
@@ -2205,7 +2207,7 @@ async def app(scope, receive, send):
         kursor.execute(
             """
             INSERT INTO video_clips (user_id, youtube_url, video_title, thumbnail_url, status_process, segment_timestamp, has_watermark, has_subtitle, subtitle_lang)
-            VALUES (?, ?, ?, ?, 'Processing', '00:00 - 01:30 (90 Detik)', ?, ?, ?)
+            VALUES (?, ?, ?, ?, 'Processing', '00:00 - 01:00 (Dinamis 40-90 Detik)', ?, ?, ?)
             """,
             (
                 data_pengguna["user_id"],

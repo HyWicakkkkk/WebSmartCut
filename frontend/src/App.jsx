@@ -1446,7 +1446,7 @@ export default function App() {
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-semibold text-zinc-800">Preview Studio</span>
                         <span className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] font-mono text-zinc-500">
-                          9:16 · 1080×1920 (Portrait · 90s / 1m 30s)
+                          9:16 · 1080×1920 ({klipAktif?.status_process === 'Completed' && klipAktif?.duration_seconds ? `${klipAktif.duration_seconds}s` : 'Dinamis 40–90s'})
                         </span>
                       </div>
                       <span className="text-[11px] font-mono text-zinc-400">
@@ -1467,13 +1467,13 @@ export default function App() {
                       ) : sedangMemproses ? (
                         <div className="text-center p-6 space-y-3">
                           <Loader2 className="size-8 text-[#004D3E] animate-spin mx-auto" />
-                          <p className="text-xs font-semibold text-white">Sedang Memproses Video (1 Menit 30 Detik)...</p>
+                          <p className="text-xs font-semibold text-white">Sedang Memproses Video (40–90 Detik · 1 Topik Utuh)...</p>
                           <p className="text-[11px] text-zinc-400 max-w-xs">
                             {pakaiSubtitle && dataPengguna?.account_status !== 'Free'
                               ? terjemahIndonesia
-                                ? 'AI sedang memotong segmen 90 detik, melacak pembicara aktif 9:16, serta menerjemahkan & membakar subtitle Bahasa Indonesia.'
-                                : 'AI sedang memotong segmen 90 detik, melacak pembicara aktif 9:16, dan menempelkan subtitle otomatis.'
-                              : 'AI sedang memotong segmen viral 90 detik dan menyesuaikan kamera Portrait 9:16 mengikuti pembicara aktif.'}
+                                ? 'AI sedang mendeteksi akhir topik utuh (40–90 detik), melacak pembicara aktif 9:16, serta menerjemahkan & membakar subtitle Bahasa Indonesia.'
+                                : 'AI sedang mendeteksi akhir topik utuh (40–90 detik), melacak pembicara aktif 9:16, dan menempelkan subtitle otomatis.'
+                              : 'AI sedang mendeteksi batas akhir 1 topik utuh (40–90 detik) dan menyesuaikan kamera Portrait 9:16 mengikuti pembicara aktif.'}
                           </p>
                         </div>
                       ) : infoVideo?.video_id ? (
@@ -1520,7 +1520,7 @@ export default function App() {
                         <div>
                           <p className="text-xs font-bold text-zinc-900">Klip Video Siap Digunakan!</p>
                           <p className="text-[11px] text-zinc-600">
-                            Durasi: {klipAktif.duration_seconds || 90} detik / 1 menit 30 detik ({klipAktif.segment_timestamp || 'Portrait 9:16'}) · Resolusi Full HD
+                            Durasi: {klipAktif.duration_seconds || 60} detik ({klipAktif.segment_timestamp || 'Portrait 9:16'}) · Resolusi Full HD
                           </p>
                         </div>
                       </div>
@@ -1552,7 +1552,7 @@ export default function App() {
                       <div className="p-2.5 rounded-lg border border-[#004D3E] bg-[#004D3E]/5 text-[#004D3E] flex items-center justify-between">
                         <div>
                           <p className="text-xs font-bold">Portrait 9:16 (Shorts / TikTok / Reels)</p>
-                          <p className="text-[10px] text-zinc-500 mt-0.5">Format vertikal otomatis · Durasi 1 menit 30 detik (90 detik)</p>
+                          <p className="text-[10px] text-zinc-500 mt-0.5">Format vertikal otomatis · Durasi dinamis (40–90 detik / 1 topik utuh)</p>
                         </div>
                         <span className="rounded bg-[#004D3E] px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
                           Aktif
