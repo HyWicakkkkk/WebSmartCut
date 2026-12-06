@@ -72,6 +72,11 @@ export default function App() {
   const [kataSandi, setKataSandi] = useState('');
   const [sedangMemuatAkses, setSedangMemuatAkses] = useState(false);
   const [pesanAkses, setPesanAkses] = useState({ tipe: '', teks: '' });
+  const [emailVerifikasiOtp, setEmailVerifikasiOtp] = useState('');
+  const [kodeOtpInput, setKodeOtpInput] = useState('');
+  const [hitungMundurOtp, setHitungMundurOtp] = useState(0);
+  const [sedangKirimUlangOtp, setSedangKirimUlangOtp] = useState(false);
+  const [emailBelumVerifikasiLogin, setEmailBelumVerifikasiLogin] = useState('');
 
   // Navigasi Tab Utama (ala v0)
   const [tabAktif, setTabAktif] = useState('studio'); // 'overview' | 'studio' | 'clips' | 'users'
@@ -560,10 +565,19 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    if (hitungMundurOtp <= 0) return undefined;
+    const timerOtp = setInterval(() => {
+      setHitungMundurOtp((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timerOtp);
+  }, [hitungMundurOtp]);
+
   const kirimFormAkses = async (e) => {
     e.preventDefault();
     setSedangMemuatAkses(true);
     setPesanAkses({ tipe: '', teks: '' });
+    setEmailBelumVerifikasiLogin('');
 
     const jalurEndpoint = modeAkses === 'register' ? '/api/auth/register' : '/api/auth/login';
     const muatanKirim =
@@ -581,6 +595,26 @@ export default function App() {
 
       if (!respon.ok) {
         setPesanAkses({ tipe: 'error', teks: hasil.detail || 'Terjadi kesalahan.' });
+        if (hasil.requires_verification) {
+          const targetEmail = (hasil.email || alamatEmail || '').trim().toLowerCase();
+          if (modeAkses === 'register') {
+            setEmailVerifikasiOtp(targetEmail);
+            setKodeOtpInput('');
+            setModeAkses('verify-otp');
+          } else {
+            setEmailBelumVerifikasiLogin(targetEmail);
+          }
+        }
+      } else if (hasil.requires_verification || !hasil.access_token) {
+        const targetEmail = (hasil.email || alamatEmail || '').trim().toLowerCase();
+        setEmailVerifikasiOtp(targetEmail);
+        setKodeOtpInput('');
+        setHitungMundurOtp(Number(hasil.cooldown_seconds) || 60);
+        setModeAkses('verify-otp');
+        setPesanAkses({
+          tipe: 'success',
+          teks: hasil.message || 'Kode OTP 6 digit telah dikirim ke email Anda (berlaku 5 menit).',
+        });
       } else {
         localStorage.setItem('smartcut_token', hasil.access_token);
         setTokenSesi(hasil.access_token);
@@ -594,6 +628,84 @@ export default function App() {
     } finally {
       setSedangMemuatAkses(false);
     }
+  };
+
+  const kirimVerifikasiOtp = async (e) => {
+    e.preventDefault();
+    const kodeBersih = kodeOtpInput.replace(/\D/g, '').slice(0, 6);
+    if (kodeBersih.length !== 6) {
+      setPesanAkses({ tipe: 'error', teks: 'Masukkan kode OTP 6 digit angka secara lengkap.' });
+      return;
+    }
+    setSedangMemuatAkses(true);
+    setPesanAkses({ tipe: '', teks: '' });
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/auth/verify-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: emailVerifikasiOtp, otp: kodeBersih }),
+      });
+      const hasil = await respon.json();
+      if (!respon.ok) {
+        setPesanAkses({ tipe: 'error', teks: hasil.detail || 'Gagal memverifikasi kode OTP.' });
+      } else {
+        localStorage.setItem('smartcut_token', hasil.access_token);
+        setTokenSesi(hasil.access_token);
+        setDataPengguna(hasil.user);
+        setKodeOtpInput('');
+        setEmailVerifikasiOtp('');
+      }
+    } catch (galat) {
+      setPesanAkses({ tipe: 'error', teks: 'Tidak dapat terhubung ke server backend (port 8000).' });
+    } finally {
+      setSedangMemuatAkses(false);
+    }
+  };
+
+  const kirimUlangKodeOtp = async (emailTargetOverride = '') => {
+    const emailTujuan = (emailTargetOverride || emailVerifikasiOtp || alamatEmail || '').trim().toLowerCase();
+    if (!emailTujuan) {
+      setPesanAkses({ tipe: 'error', teks: 'Alamat email verifikasi tidak ditemukan.' });
+      return;
+    }
+    setSedangKirimUlangOtp(true);
+    setPesanAkses({ tipe: '', teks: '' });
+    try {
+      const respon = await fetch(`${ALAMAT_SERVER}/api/auth/resend-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: emailTujuan }),
+      });
+      const hasil = await respon.json();
+      if (respon.status === 429) {
+        if (hasil.retry_after_seconds) {
+          setHitungMundurOtp(Number(hasil.retry_after_seconds));
+        }
+        setPesanAkses({ tipe: 'error', teks: hasil.detail || 'Tunggu sebentar sebelum mengirim ulang OTP.' });
+      } else if (!respon.ok) {
+        setPesanAkses({ tipe: 'error', teks: hasil.detail || 'Gagal mengirim ulang kode OTP.' });
+      } else {
+        setHitungMundurOtp(Number(hasil.cooldown_seconds) || 60);
+        setPesanAkses({
+          tipe: 'success',
+          teks: hasil.message || 'Kode OTP 6 digit baru telah dikirim ke email Anda.',
+        });
+      }
+    } catch (galat) {
+      setPesanAkses({ tipe: 'error', teks: 'Gagal menghubungi server saat mengirim ulang OTP.' });
+    } finally {
+      setSedangKirimUlangOtp(false);
+    }
+  };
+
+  const bukaHalamanVerifikasiDariLogin = async () => {
+    const targetEmail = (emailBelumVerifikasiLogin || alamatEmail || '').trim().toLowerCase();
+    if (!targetEmail) return;
+    setEmailVerifikasiOtp(targetEmail);
+    setKodeOtpInput('');
+    setEmailBelumVerifikasiLogin('');
+    setModeAkses('verify-otp');
+    await kirimUlangKodeOtp(targetEmail);
   };
 
   const keluarAkun = () => {
@@ -845,115 +957,212 @@ export default function App() {
 
           {/* Card Form */}
           <div className="bg-white rounded-xl border border-zinc-200/80 p-6 shadow-sm">
-            <div className="flex border-b border-zinc-100 mb-5">
-              <button
-                type="button"
-                onClick={() => {
-                  setModeAkses('login');
-                  setPesanAkses({ tipe: '', teks: '' });
-                }}
-                className={`flex-1 pb-2.5 text-xs font-semibold text-center transition-colors border-b-2 ${
-                  modeAkses === 'login'
-                    ? 'border-[#004D3E] text-[#004D3E]'
-                    : 'border-transparent text-zinc-400 hover:text-zinc-700'
-                }`}
-              >
-                Masuk
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setModeAkses('register');
-                  setPesanAkses({ tipe: '', teks: '' });
-                }}
-                className={`flex-1 pb-2.5 text-xs font-semibold text-center transition-colors border-b-2 ${
-                  modeAkses === 'register'
-                    ? 'border-[#004D3E] text-[#004D3E]'
-                    : 'border-transparent text-zinc-400 hover:text-zinc-700'
-                }`}
-              >
-                Daftar Akun
-              </button>
-            </div>
+            {modeAkses !== 'verify-otp' && (
+              <div className="flex border-b border-zinc-100 mb-5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModeAkses('login');
+                    setPesanAkses({ tipe: '', teks: '' });
+                    setEmailBelumVerifikasiLogin('');
+                  }}
+                  className={`flex-1 pb-2.5 text-xs font-semibold text-center transition-colors border-b-2 ${
+                    modeAkses === 'login'
+                      ? 'border-[#004D3E] text-[#004D3E]'
+                      : 'border-transparent text-zinc-400 hover:text-zinc-700'
+                  }`}
+                >
+                  Masuk
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModeAkses('register');
+                    setPesanAkses({ tipe: '', teks: '' });
+                    setEmailBelumVerifikasiLogin('');
+                  }}
+                  className={`flex-1 pb-2.5 text-xs font-semibold text-center transition-colors border-b-2 ${
+                    modeAkses === 'register'
+                      ? 'border-[#004D3E] text-[#004D3E]'
+                      : 'border-transparent text-zinc-400 hover:text-zinc-700'
+                  }`}
+                >
+                  Daftar Akun
+                </button>
+              </div>
+            )}
 
             {pesanAkses.teks && (
               <div
-                className={`p-3 rounded-lg text-xs mb-4 flex items-center gap-2 ${
+                className={`p-3 rounded-lg text-xs mb-4 space-y-2 ${
                   pesanAkses.tipe === 'error'
                     ? 'bg-rose-50 border border-rose-200 text-rose-700'
                     : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
                 }`}
               >
-                <AlertCircle className="size-4 shrink-0" />
-                <span>{pesanAkses.teks}</span>
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="size-4 shrink-0 mt-0.5" />
+                  <span>{pesanAkses.teks}</span>
+                </div>
+                {modeAkses === 'login' && emailBelumVerifikasiLogin && (
+                  <div className="pt-1 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmailVerifikasiOtp(emailBelumVerifikasiLogin);
+                        setKodeOtpInput('');
+                        setEmailBelumVerifikasiLogin('');
+                        setPesanAkses({ tipe: '', teks: '' });
+                        setModeAkses('verify-otp');
+                      }}
+                      className="px-2.5 py-1.5 rounded-md bg-[#004D3E] text-white text-[11px] font-semibold hover:bg-[#00382d] transition cursor-pointer"
+                    >
+                      Masukkan Kode OTP
+                    </button>
+                    <button
+                      type="button"
+                      onClick={bukaHalamanVerifikasiDariLogin}
+                      disabled={sedangKirimUlangOtp}
+                      className="px-2.5 py-1.5 rounded-md border border-rose-300 bg-white text-rose-700 text-[11px] font-semibold hover:bg-rose-100/50 transition cursor-pointer disabled:opacity-50"
+                    >
+                      Kirim Ulang OTP
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
-            <form onSubmit={kirimFormAkses} className="space-y-3.5">
-              {modeAkses === 'register' && (
+            {modeAkses === 'verify-otp' ? (
+              <form onSubmit={kirimVerifikasiOtp} className="space-y-4">
                 <div>
-                  <label className="block text-[11px] font-medium text-zinc-700 mb-1">
-                    Nama Lengkap
+                  <h2 className="text-sm font-bold text-zinc-900">Verifikasi OTP 6 Digit</h2>
+                  <p className="text-[11px] text-zinc-500 mt-1 leading-relaxed">
+                    Masukkan kode 6 digit yang telah dikirimkan ke{' '}
+                    <span className="font-semibold text-zinc-800">{emailVerifikasiOtp}</span>. Kode berlaku selama 5 menit (maksimal 5 percobaan).
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 mb-1.5">
+                    Kode Verifikasi OTP
                   </label>
                   <input
                     type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
                     required
-                    value={namaLengkap}
-                    onChange={(e) => setNamaLengkap(e.target.value)}
-                    placeholder="Contoh: Muhammad Rizky"
+                    value={kodeOtpInput}
+                    onChange={(e) => setKodeOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="000000"
+                    className="w-full px-3 py-2.5 text-center text-lg font-mono font-bold tracking-[0.4em] rounded-lg border border-zinc-200 bg-zinc-50/50 focus:bg-white focus:border-[#004D3E] focus:outline-none transition"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={sedangMemuatAkses || kodeOtpInput.length !== 6}
+                  className="w-full py-2.5 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold shadow-xs transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  {sedangMemuatAkses ? (
+                    <>
+                      <Loader2 className="size-3.5 animate-spin" />
+                      <span>Memverifikasi...</span>
+                    </>
+                  ) : (
+                    <span>Verifikasi OTP</span>
+                  )}
+                </button>
+
+                <div className="pt-2 border-t border-zinc-100 flex items-center justify-between gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => kirimUlangKodeOtp()}
+                    disabled={hitungMundurOtp > 0 || sedangKirimUlangOtp}
+                    className="font-semibold text-[#004D3E] hover:underline disabled:text-zinc-400 disabled:no-underline cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {sedangKirimUlangOtp
+                      ? 'Mengirim OTP...'
+                      : hitungMundurOtp > 0
+                      ? `Kirim Ulang OTP (${hitungMundurOtp}d)`
+                      : 'Kirim Ulang OTP'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModeAkses('login');
+                      setKodeOtpInput('');
+                      setPesanAkses({ tipe: '', teks: '' });
+                    }}
+                    className="text-zinc-500 hover:text-zinc-800 cursor-pointer"
+                  >
+                    Kembali ke Masuk
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={kirimFormAkses} className="space-y-3.5">
+                {modeAkses === 'register' && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-700 mb-1">
+                      Nama Lengkap
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={namaLengkap}
+                      onChange={(e) => setNamaLengkap(e.target.value)}
+                      placeholder="Contoh: Muhammad Rizky"
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 bg-zinc-50/50 focus:bg-white focus:border-[#004D3E] focus:outline-none transition"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 mb-1">
+                    Alamat Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={alamatEmail}
+                    onChange={(e) => setAlamatEmail(e.target.value)}
+                    placeholder="nama@gmail.com"
                     className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 bg-zinc-50/50 focus:bg-white focus:border-[#004D3E] focus:outline-none transition"
                   />
                 </div>
-              )}
 
-              <div>
-                <label className="block text-[11px] font-medium text-zinc-700 mb-1">
-                  Alamat Email
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={alamatEmail}
-                  onChange={(e) => setAlamatEmail(e.target.value)}
-                  placeholder="admin@smartcut.com"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 bg-zinc-50/50 focus:bg-white focus:border-[#004D3E] focus:outline-none transition"
-                />
-              </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-700 mb-1">
+                    Kata Sandi
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={kataSandi}
+                    onChange={(e) => setKataSandi(e.target.value)}
+                    placeholder="Minimal 8 karakter"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 bg-zinc-50/50 focus:bg-white focus:border-[#004D3E] focus:outline-none transition"
+                  />
+                </div>
 
-              <div>
-                <label className="block text-[11px] font-medium text-zinc-700 mb-1">
-                  Kata Sandi
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={kataSandi}
-                  onChange={(e) => setKataSandi(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 bg-zinc-50/50 focus:bg-white focus:border-[#004D3E] focus:outline-none transition"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={sedangMemuatAkses}
-                className="w-full mt-2 py-2.5 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold shadow-xs transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-              >
-                {sedangMemuatAkses ? (
-                  <>
-                    <Loader2 className="size-3.5 animate-spin" />
-                    <span>Memproses...</span>
-                  </>
-                ) : (
-                  <span>{modeAkses === 'login' ? 'Masuk ke Studio' : 'Daftar Sekarang'}</span>
-                )}
-              </button>
-            </form>
-          </div>
-
-          {/* Quick Demo Credentials */}
-          <div className="mt-4 p-3 rounded-lg border border-dashed border-zinc-200 text-center text-[11px] text-zinc-500">
-            <span className="font-medium text-zinc-700">Akun Admin Demo:</span> admin@smartcut.com | sandi: admin123
+                <button
+                  type="submit"
+                  disabled={sedangMemuatAkses}
+                  className="w-full mt-2 py-2.5 rounded-lg bg-[#004D3E] hover:bg-[#00382d] text-white text-xs font-semibold shadow-xs transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  {sedangMemuatAkses ? (
+                    <>
+                      <Loader2 className="size-3.5 animate-spin" />
+                      <span>Memproses...</span>
+                    </>
+                  ) : (
+                    <span>{modeAkses === 'login' ? 'Masuk ke Studio' : 'Daftar Sekarang'}</span>
+                  )}
+                </button>
+              </form>
+            )}
           </div>
         </div>
       </div>

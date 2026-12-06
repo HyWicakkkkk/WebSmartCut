@@ -4,8 +4,11 @@ import json
 import time
 import uuid
 import glob
+import secrets
+import smtplib
 import traceback
 import hmac
+from email.message import EmailMessage
 import base64
 import hashlib
 import sqlite3
@@ -75,7 +78,25 @@ DURASI_SESI_JAM = 24
 
 MIDTRANS_SNAP_API_URL = "https://app.sandbox.midtrans.com/snap/v1/transactions"
 
-POLA_EMAIL = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
+POLA_EMAIL = re.compile(
+    r"^[a-zA-Z0-9](?:[a-zA-Z0-9._%+-]{0,62}[a-zA-Z0-9])?@"
+    r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+    r"(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$"
+)
+DURASI_BERLAKU_OTP_DETIK = 300  # 5 menit
+BATAS_MAKS_PERCOBAAN_OTP = 5
+JEDA_KIRIM_ULANG_OTP_DETIK = 60
+
+
+def validasi_format_email_ketat(email: str) -> bool:
+    teks = (email or "").strip()
+    if not teks or len(teks) > 254 or ".." in teks or "@" not in teks:
+        return False
+    if not POLA_EMAIL.match(teks):
+        return False
+    domain = teks.rsplit("@", 1)[1]
+    tld = domain.rsplit(".", 1)[-1]
+    return len(tld) >= 2 and tld.isalpha()
 POLA_URL_YOUTUBE = re.compile(
     r"^(https?://)?(www\.|m\.|music\.)?(youtube\.com/(watch\?v=|shorts/|embed/)|youtu\.be/)([a-zA-Z0-9_-]{11})"
 )
@@ -95,6 +116,18 @@ def migrasi_kolom_pengguna_baru(kursor):
     if "is_active" not in daftar_kolom:
         kursor.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
         kursor.execute("UPDATE users SET is_active = 0 WHERE account_status = 'Banned'")
+    if "is_verified" not in daftar_kolom:
+        kursor.execute("ALTER TABLE users ADD COLUMN is_verified INTEGER NOT NULL DEFAULT 0")
+        # Pertahankan akun lama yang sudah ada sebelum fitur OTP agar database lama tetap kompatibel
+        kursor.execute("UPDATE users SET is_verified = 1")
+    if "otp_code" not in daftar_kolom:
+        kursor.execute("ALTER TABLE users ADD COLUMN otp_code VARCHAR(255)")
+    if "otp_expires_at" not in daftar_kolom:
+        kursor.execute("ALTER TABLE users ADD COLUMN otp_expires_at INTEGER DEFAULT 0")
+    if "otp_attempts" not in daftar_kolom:
+        kursor.execute("ALTER TABLE users ADD COLUMN otp_attempts INTEGER NOT NULL DEFAULT 0")
+    if "otp_sent_at" not in daftar_kolom:
+        kursor.execute("ALTER TABLE users ADD COLUMN otp_sent_at INTEGER DEFAULT 0")
 
 
 def siapkan_tabel_db():
@@ -110,6 +143,11 @@ def siapkan_tabel_db():
         role VARCHAR(20) NOT NULL DEFAULT 'user',
         account_status VARCHAR(20) NOT NULL DEFAULT 'Free',
         is_active INTEGER NOT NULL DEFAULT 1,
+        is_verified INTEGER NOT NULL DEFAULT 0,
+        otp_code VARCHAR(255),
+        otp_expires_at INTEGER DEFAULT 0,
+        otp_attempts INTEGER NOT NULL DEFAULT 0,
+        otp_sent_at INTEGER DEFAULT 0,
         sisa_kuota INTEGER NOT NULL DEFAULT 2,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -213,6 +251,98 @@ def cek_kecocokan_sandi(sandi_input: str, hash_tersimpan: str) -> bool:
         return False
 
 
+def bersihkan_data_pengguna_publik(baris_atau_dict) -> dict:
+    if not baris_atau_dict:
+        return {}
+    data = dict(baris_atau_dict)
+    for kolom_rahasia in ("password_hash", "otp_code", "otp_expires_at", "otp_attempts", "otp_sent_at"):
+        data.pop(kolom_rahasia, None)
+    data["is_verified"] = bool(int(data.get("is_verified", 0)))
+    return data
+
+
+def buat_kode_otp_6_digit() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def hash_kode_otp(email: str, kode_otp: str) -> str:
+    pesan = f"{email.strip().lower()}:{kode_otp.strip()}".encode("utf-8")
+    return hmac.new(KUNCI_RAHASIA_JWT.encode("utf-8"), pesan, hashlib.sha256).hexdigest()
+
+
+def verifikasi_hash_otp(email: str, kode_otp_input: str, hash_tersimpan: str) -> bool:
+    if not hash_tersimpan or not kode_otp_input:
+        return False
+    hash_uji = hash_kode_otp(email, kode_otp_input)
+    return hmac.compare_digest(hash_uji, hash_tersimpan)
+
+
+def kirim_email_otp_smtp(email_tujuan: str, nama_penerima: str, kode_otp: str) -> bool:
+    """
+    Kirim OTP 6 digit melalui SMTP asli jika SMTP_HOST/SMTP_USER/SMTP_PASS tersedia di .env.
+    Jika belum dikonfigurasi (atau koneksi SMTP gagal), cetak OTP di log terminal backend saja
+    dan JANGAN PERNAH mengembalikannya di respons API.
+    """
+    muat_berkas_env()
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    smtp_port_str = os.getenv("SMTP_PORT", "587").strip()
+    smtp_user = os.getenv("SMTP_USER", "").strip()
+    smtp_pass = os.getenv("SMTP_PASS", "").strip()
+    smtp_from = os.getenv("SMTP_FROM", "").strip() or smtp_user
+
+    try:
+        smtp_port = int(smtp_port_str or "587")
+    except ValueError:
+        smtp_port = 587
+
+    if smtp_host and smtp_user and smtp_pass:
+        try:
+            pesan_email = EmailMessage()
+            pesan_email["Subject"] = f"[{kode_otp}] Kode Verifikasi Akun Web SmartCut"
+            pesan_email["From"] = smtp_from
+            pesan_email["To"] = email_tujuan
+            pesan_email.set_content(
+                f"Halo {nama_penerima},\n\n"
+                f"Kode verifikasi OTP 6 digit untuk akun Web SmartCut Anda adalah:\n\n"
+                f"    {kode_otp}\n\n"
+                f"Kode ini berlaku selama 5 menit dan bersifat rahasia. "
+                f"Abaikan pesan ini apabila Anda tidak merasa mendaftar di Web SmartCut.\n\n"
+                f"Salam,\nTim Web SmartCut"
+            )
+
+            if smtp_port == 465:
+                with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=12) as server:
+                    server.login(smtp_user, smtp_pass)
+                    server.send_message(pesan_email)
+            else:
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=12) as server:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                    server.login(smtp_user, smtp_pass)
+                    server.send_message(pesan_email)
+
+            print(f"[SmartCut SMTP] Kode OTP berhasil dikirim ke {email_tujuan} via {smtp_host}:{smtp_port}", flush=True)
+            return True
+        except Exception as galat_smtp:
+            print(
+                f"[SmartCut SMTP WARN] Gagal mengirim email SMTP ke {email_tujuan} ({galat_smtp}). "
+                f"Menggunakan fallback log terminal.",
+                flush=True,
+            )
+
+    print(
+        "\n"
+        "============================================================\n"
+        "[SMARTCUT OTP TERMINAL LOG - FALLBACK MODE]\n"
+        f"Penerima : {nama_penerima} <{email_tujuan}>\n"
+        f"Kode OTP : {kode_otp} (Berlaku 5 menit / maks 5 percobaan)\n"
+        "============================================================\n",
+        flush=True,
+    )
+    return False
+
+
 def seed_akun_admin_awal():
     koneksi = buka_koneksi_db()
     kursor = koneksi.cursor()
@@ -223,14 +353,14 @@ def seed_akun_admin_awal():
         sandi_admin_hash = enkripsi_sandi("admin123")
         kursor.execute(
             """
-            INSERT INTO users (nama, email, password_hash, role, account_status, is_active, sisa_kuota)
-            VALUES (?, ?, ?, 'admin', 'Premium', 1, 999)
+            INSERT INTO users (nama, email, password_hash, role, account_status, is_active, is_verified, sisa_kuota)
+            VALUES (?, ?, ?, 'admin', 'Premium', 1, 1, 999)
             """,
             ("Administrator SmartCut", email_admin, sandi_admin_hash),
         )
     else:
         kursor.execute(
-            "UPDATE users SET role = 'admin', account_status = 'Premium', is_active = 1 WHERE email = ?",
+            "UPDATE users SET role = 'admin', account_status = 'Premium', is_active = 1, is_verified = 1 WHERE email = ?",
             (email_admin,),
         )
     koneksi.commit()
@@ -1253,6 +1383,15 @@ def cek_otorisasi_pengguna(kamus_header: dict):
     data_pengguna = dict(baris_pengguna)
     if int(data_pengguna.get("is_active", 1)) == 0 or data_pengguna.get("account_status") == "Banned":
         return None, (403, {"detail": "Akun Anda telah dinonaktifkan oleh administrator"})
+    if int(data_pengguna.get("is_verified", 1)) == 0:
+        return None, (
+            403,
+            {
+                "detail": "Email akun Anda belum diverifikasi. Silakan selesaikan verifikasi OTP 6 digit terlebih dahulu.",
+                "requires_verification": True,
+                "email": data_pengguna.get("email", ""),
+            },
+        )
     return data_pengguna, None
 
 
@@ -2053,8 +2192,8 @@ async def app(scope, receive, send):
         if not nama_input:
             await kirim_respon_json(send, 400, {"detail": "Nama lengkap wajib diisi."})
             return
-        if not POLA_EMAIL.match(email_input):
-            await kirim_respon_json(send, 400, {"detail": "Format email tidak valid."})
+        if not validasi_format_email_ketat(email_input):
+            await kirim_respon_json(send, 400, {"detail": "Format alamat email tidak valid."})
             return
         if len(sandi_input) < 8:
             await kirim_respon_json(send, 400, {"detail": "Password minimal 8 karakter."})
@@ -2062,39 +2201,272 @@ async def app(scope, receive, send):
 
         koneksi = buka_koneksi_db()
         kursor = koneksi.cursor()
-        kursor.execute("SELECT user_id FROM users WHERE email = ?", (email_input,))
-        if kursor.fetchone():
+        kursor.execute("SELECT user_id, is_verified FROM users WHERE email = ?", (email_input,))
+        baris_lama = kursor.fetchone()
+        if baris_lama:
+            belum_verif = int(baris_lama["is_verified"] or 0) == 0
             koneksi.close()
-            await kirim_respon_json(send, 400, {"detail": "Email sudah digunakan"})
+            if belum_verif:
+                await kirim_respon_json(
+                    send,
+                    400,
+                    {
+                        "detail": "Email sudah terdaftar namun belum diverifikasi. Silakan masukkan atau kirim ulang kode OTP.",
+                        "requires_verification": True,
+                        "email": email_input,
+                    },
+                )
+            else:
+                await kirim_respon_json(send, 400, {"detail": "Email sudah digunakan"})
             return
+
+        sekarang = int(time.time())
+        kode_otp_baru = buat_kode_otp_6_digit()
+        hash_otp_baru = hash_kode_otp(email_input, kode_otp_baru)
+        waktu_kedaluwarsa = sekarang + DURASI_BERLAKU_OTP_DETIK
 
         sandi_terenkripsi = enkripsi_sandi(sandi_input)
         kuota_awal_free = ambil_kuota_global_free()
         kursor.execute(
-            "INSERT INTO users (nama, email, password_hash, role, account_status, is_active, sisa_kuota) VALUES (?, ?, ?, 'user', 'Free', 1, ?)",
-            (nama_input, email_input, sandi_terenkripsi, kuota_awal_free),
+            """
+            INSERT INTO users (
+                nama, email, password_hash, role, account_status, is_active,
+                is_verified, otp_code, otp_expires_at, otp_attempts, otp_sent_at, sisa_kuota
+            )
+            VALUES (?, ?, ?, 'user', 'Free', 1, 0, ?, ?, 0, ?, ?)
+            """,
+            (nama_input, email_input, sandi_terenkripsi, hash_otp_baru, waktu_kedaluwarsa, sekarang, kuota_awal_free),
         )
         koneksi.commit()
         id_baru = kursor.lastrowid
         kursor.execute("SELECT * FROM users WHERE user_id = ?", (id_baru,))
-        data_pengguna = dict(kursor.fetchone())
+        data_publik = bersihkan_data_pengguna_publik(kursor.fetchone())
         koneksi.close()
 
-        token_akses = buat_token_sesi(
-            data_pengguna["user_id"],
-            data_pengguna["email"],
-            data_pengguna["account_status"],
-            data_pengguna.get("role", "user"),
-        )
+        kirim_email_otp_smtp(email_input, nama_input, kode_otp_baru)
+
         await kirim_respon_json(
             send,
             201,
             {
-                "message": "Pendaftaran akun berhasil!",
+                "message": "Pendaftaran berhasil! Kode verifikasi OTP 6 digit telah dikirim ke email Anda (berlaku 5 menit).",
+                "requires_verification": True,
+                "email": email_input,
+                "expires_in_seconds": DURASI_BERLAKU_OTP_DETIK,
+                "cooldown_seconds": JEDA_KIRIM_ULANG_OTP_DETIK,
+                "user": data_publik,
+            },
+        )
+        return
+
+    if metode_http == "POST" and jalur_url == "/api/auth/verify-otp":
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        email_input = (muatan.get("email") or "").lower().strip()
+        kode_otp_input = str(muatan.get("otp") or muatan.get("otp_code") or "").strip()
+
+        if not validasi_format_email_ketat(email_input):
+            await kirim_respon_json(send, 400, {"detail": "Format alamat email tidak valid."})
+            return
+        if not re.match(r"^\d{6}$", kode_otp_input):
+            await kirim_respon_json(send, 400, {"detail": "Kode OTP wajib berupa 6 digit angka."})
+            return
+
+        koneksi = buka_koneksi_db()
+        kursor = koneksi.cursor()
+        kursor.execute("SELECT * FROM users WHERE email = ?", (email_input,))
+        baris_pengguna = kursor.fetchone()
+        if not baris_pengguna:
+            koneksi.close()
+            await kirim_respon_json(send, 404, {"detail": "Akun dengan email tersebut tidak ditemukan."})
+            return
+
+        data_pengguna = dict(baris_pengguna)
+        if int(data_pengguna.get("is_active", 1)) == 0 or data_pengguna.get("account_status") == "Banned":
+            koneksi.close()
+            await kirim_respon_json(send, 403, {"detail": "Akun Anda telah dinonaktifkan oleh administrator"})
+            return
+
+        if int(data_pengguna.get("is_verified", 0)) == 1:
+            koneksi.close()
+            token_akses = buat_token_sesi(
+                data_pengguna["user_id"],
+                data_pengguna["email"],
+                data_pengguna["account_status"],
+                data_pengguna.get("role", "user"),
+            )
+            await kirim_respon_json(
+                send,
+                200,
+                {
+                    "message": "Akun sudah terverifikasi sebelumnya.",
+                    "access_token": token_akses,
+                    "token_type": "bearer",
+                    "expires_in_hours": DURASI_SESI_JAM,
+                    "user": bersihkan_data_pengguna_publik(data_pengguna),
+                },
+            )
+            return
+
+        percobaan_saat_ini = int(data_pengguna.get("otp_attempts") or 0)
+        hash_tersimpan = data_pengguna.get("otp_code") or ""
+        batas_waktu = int(data_pengguna.get("otp_expires_at") or 0)
+        sekarang = int(time.time())
+
+        if not hash_tersimpan or percobaan_saat_ini >= BATAS_MAKS_PERCOBAAN_OTP:
+            koneksi.close()
+            await kirim_respon_json(
+                send,
+                400,
+                {"detail": "Kode OTP sudah hangus karena melebihi batas 5 kali percobaan. Silakan kirim ulang OTP baru."},
+            )
+            return
+
+        if sekarang > batas_waktu:
+            kursor.execute(
+                "UPDATE users SET otp_code = NULL, otp_expires_at = 0, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?",
+                (data_pengguna["user_id"],),
+            )
+            koneksi.commit()
+            koneksi.close()
+            await kirim_respon_json(
+                send,
+                400,
+                {"detail": "Kode OTP telah kedaluwarsa (lebih dari 5 menit). Silakan kirim ulang OTP baru."},
+            )
+            return
+
+        if not verifikasi_hash_otp(email_input, kode_otp_input, hash_tersimpan):
+            percobaan_baru = percobaan_saat_ini + 1
+            if percobaan_baru >= BATAS_MAKS_PERCOBAAN_OTP:
+                kursor.execute(
+                    """
+                    UPDATE users
+                    SET otp_attempts = ?, otp_code = NULL, otp_expires_at = 0, updated_at = CURRENT_TIMESTAMP
+                    WHERE user_id = ?
+                    """,
+                    (percobaan_baru, data_pengguna["user_id"]),
+                )
+                koneksi.commit()
+                koneksi.close()
+                await kirim_respon_json(
+                    send,
+                    400,
+                    {"detail": "Kode OTP salah 5 kali dan telah hangus. Silakan klik Kirim Ulang OTP."},
+                )
+                return
+
+            kursor.execute(
+                "UPDATE users SET otp_attempts = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?",
+                (percobaan_baru, data_pengguna["user_id"]),
+            )
+            koneksi.commit()
+            koneksi.close()
+            sisa_coba = BATAS_MAKS_PERCOBAAN_OTP - percobaan_baru
+            await kirim_respon_json(
+                send,
+                400,
+                {"detail": f"Kode OTP tidak sesuai. Sisa kesempatan mencoba: {sisa_coba} kali."},
+            )
+            return
+
+        kursor.execute(
+            """
+            UPDATE users
+            SET is_verified = 1, otp_code = NULL, otp_expires_at = 0, otp_attempts = 0, updated_at = CURRENT_TIMESTAMP
+            WHERE user_id = ?
+            """,
+            (data_pengguna["user_id"],),
+        )
+        koneksi.commit()
+        kursor.execute("SELECT * FROM users WHERE user_id = ?", (data_pengguna["user_id"],))
+        data_terverifikasi = bersihkan_data_pengguna_publik(kursor.fetchone())
+        koneksi.close()
+
+        token_akses = buat_token_sesi(
+            data_terverifikasi["user_id"],
+            data_terverifikasi["email"],
+            data_terverifikasi["account_status"],
+            data_terverifikasi.get("role", "user"),
+        )
+        await kirim_respon_json(
+            send,
+            200,
+            {
+                "message": "Verifikasi OTP berhasil! Akun Anda kini aktif.",
                 "access_token": token_akses,
                 "token_type": "bearer",
-                "expires_in_hours": 24,
-                "user": data_pengguna,
+                "expires_in_hours": DURASI_SESI_JAM,
+                "user": data_terverifikasi,
+            },
+        )
+        return
+
+    if metode_http == "POST" and jalur_url == "/api/auth/resend-otp":
+        mentah = await baca_isi_request(receive)
+        muatan = json.loads(mentah.decode("utf-8") or "{}")
+        email_input = (muatan.get("email") or "").lower().strip()
+
+        if not validasi_format_email_ketat(email_input):
+            await kirim_respon_json(send, 400, {"detail": "Format alamat email tidak valid."})
+            return
+
+        koneksi = buka_koneksi_db()
+        kursor = koneksi.cursor()
+        kursor.execute("SELECT * FROM users WHERE email = ?", (email_input,))
+        baris_pengguna = kursor.fetchone()
+        if not baris_pengguna:
+            koneksi.close()
+            await kirim_respon_json(send, 404, {"detail": "Akun dengan email tersebut tidak ditemukan."})
+            return
+
+        data_pengguna = dict(baris_pengguna)
+        if int(data_pengguna.get("is_verified", 0)) == 1:
+            koneksi.close()
+            await kirim_respon_json(send, 400, {"detail": "Email sudah terverifikasi. Silakan langsung masuk."})
+            return
+
+        sekarang = int(time.time())
+        terakhir_kirim = int(data_pengguna.get("otp_sent_at") or 0)
+        selisih_detik = sekarang - terakhir_kirim
+        if selisih_detik < JEDA_KIRIM_ULANG_OTP_DETIK:
+            sisa_tunggu = JEDA_KIRIM_ULANG_OTP_DETIK - selisih_detik
+            koneksi.close()
+            await kirim_respon_json(
+                send,
+                429,
+                {
+                    "detail": f"Mohon tunggu {sisa_tunggu} detik sebelum meminta kode OTP baru.",
+                    "retry_after_seconds": sisa_tunggu,
+                },
+            )
+            return
+
+        kode_otp_baru = buat_kode_otp_6_digit()
+        hash_otp_baru = hash_kode_otp(email_input, kode_otp_baru)
+        waktu_kedaluwarsa = sekarang + DURASI_BERLAKU_OTP_DETIK
+
+        kursor.execute(
+            """
+            UPDATE users
+            SET otp_code = ?, otp_expires_at = ?, otp_attempts = 0, otp_sent_at = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE user_id = ?
+            """,
+            (hash_otp_baru, waktu_kedaluwarsa, sekarang, data_pengguna["user_id"]),
+        )
+        koneksi.commit()
+        koneksi.close()
+
+        kirim_email_otp_smtp(email_input, data_pengguna.get("nama") or "Pengguna", kode_otp_baru)
+
+        await kirim_respon_json(
+            send,
+            200,
+            {
+                "message": "Kode OTP 6 digit baru telah dikirim ke email Anda (berlaku 5 menit).",
+                "email": email_input,
+                "expires_in_seconds": DURASI_BERLAKU_OTP_DETIK,
+                "cooldown_seconds": JEDA_KIRIM_ULANG_OTP_DETIK,
             },
         )
         return
@@ -2120,6 +2492,19 @@ async def app(scope, receive, send):
             await kirim_respon_json(send, 403, {"detail": "Akun Anda telah dinonaktifkan oleh administrator"})
             return
 
+        if int(data_pengguna.get("is_verified", 1)) == 0:
+            await kirim_respon_json(
+                send,
+                403,
+                {
+                    "detail": "Akun Anda belum diverifikasi. Silakan masukkan kode OTP 6 digit yang dikirim ke email Anda.",
+                    "requires_verification": True,
+                    "email": data_pengguna["email"],
+                },
+            )
+            return
+
+        data_publik = bersihkan_data_pengguna_publik(data_pengguna)
         token_akses = buat_token_sesi(
             data_pengguna["user_id"],
             data_pengguna["email"],
@@ -2134,7 +2519,7 @@ async def app(scope, receive, send):
                 "access_token": token_akses,
                 "token_type": "bearer",
                 "expires_in_hours": 24,
-                "user": data_pengguna,
+                "user": data_publik,
             },
         )
         return
@@ -2144,7 +2529,7 @@ async def app(scope, receive, send):
         if galat_auth:
             await kirim_respon_json(send, galat_auth[0], galat_auth[1])
             return
-        await kirim_respon_json(send, 200, data_pengguna)
+        await kirim_respon_json(send, 200, bersihkan_data_pengguna_publik(data_pengguna))
         return
 
     if metode_http == "POST" and jalur_url == "/api/videos/validate-url":
