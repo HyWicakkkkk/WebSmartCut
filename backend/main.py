@@ -21,6 +21,7 @@ import yt_dlp
 import imageio_ffmpeg
 from viral_engine import (
     DURASI_KLIP_WAJIB,
+    DURASI_MAKS_DENGAN_GRACE,
     _parse_caption_json3,
     _parse_caption_vtt,
     pilih_segmen_viral,
@@ -130,6 +131,59 @@ def migrasi_kolom_pengguna_baru(kursor):
         kursor.execute("ALTER TABLE users ADD COLUMN otp_sent_at INTEGER DEFAULT 0")
 
 
+def migrasi_kolom_klip_baru(kursor):
+    kursor.execute("PRAGMA table_info(video_clips)")
+    daftar_kolom = {baris["name"] for baris in kursor.fetchall()}
+    if "is_flagged" not in daftar_kolom:
+        kursor.execute("ALTER TABLE video_clips ADD COLUMN is_flagged INTEGER NOT NULL DEFAULT 0")
+    if "flag_reason" not in daftar_kolom:
+        kursor.execute("ALTER TABLE video_clips ADD COLUMN flag_reason VARCHAR(255)")
+
+
+KATEGORI_BLOCKLIST_KONTEN = (
+    (
+        "Konten 18+",
+        re.compile(
+            r"(?:\b(?:porn|porno|pornografi|bokep|nsfw|hentai|onlyfans|xnxx|xvideos|jav|seks bebas)\b|18\+)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Indikasi Judi Online",
+        re.compile(
+            r"\b(?:judi\s*online|judol|slot\s*gacor|situs\s*slot|rtp\s*slot|maxwin|depo\s*slot|bandar\s*judi|bandar\s*togel|togel\s*online|scatter\s*hitam)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Indikasi SARA/Kebencian",
+        re.compile(
+            r"\b(?:ujaran\s*kebencian|hate\s*speech|terorisme|radikalisme|supremasi\s*ras|pembantaian\s*etnis|genosida)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+
+def evaluasi_auto_flag_konten(judul_video: str, teks_transkrip: str = "", age_limit: int = 0) -> tuple[int, str | None]:
+    """
+    Penyaringan awal otomatis (Auto-Flagging) tanpa auto-ban akun (hak Ban tetap 100% di tangan Admin UC-12).
+    """
+    alasan = []
+    if int(age_limit or 0) >= 18:
+        alasan.append("Konten 18+ (Age-Restricted)")
+
+    gabungan_teks = f"{judul_video or ''} {teks_transkrip or ''}"
+    for label_kategori, pola_regex in KATEGORI_BLOCKLIST_KONTEN:
+        if pola_regex.search(gabungan_teks) and label_kategori not in alasan:
+            if not (label_kategori == "Konten 18+" and any("Konten 18+" in a for a in alasan)):
+                alasan.append(label_kategori)
+
+    if alasan:
+        return 1, ", ".join(alasan)[:250]
+    return 0, None
+
+
 def siapkan_tabel_db():
     koneksi = buka_koneksi_db()
     kursor = koneksi.cursor()
@@ -170,10 +224,14 @@ def siapkan_tabel_db():
         has_watermark INTEGER DEFAULT 1,
         has_subtitle INTEGER DEFAULT 0,
         subtitle_lang VARCHAR(10) DEFAULT 'orig',
+        is_flagged INTEGER NOT NULL DEFAULT 0,
+        flag_reason VARCHAR(255),
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES users(user_id)
     )
     """)
+
+    migrasi_kolom_klip_baru(kursor)
 
     kursor.execute("""
     CREATE TABLE IF NOT EXISTS transactions (
@@ -780,18 +838,47 @@ def _susun_filter_overlay_portrait(
     return daftar_overlay
 
 
+FORMAT_YTDLP_ANTI_GAGAL = (
+    "bestvideo[height<=1080][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/"
+    "bestvideo[height<=720][vcodec^=avc1]+bestaudio/"
+    "best[height<=1080][vcodec^=avc1][ext=mp4]/"
+    "18/best[ext=mp4]/best"
+)
+
+
+def _file_valid(jalur: str, min_bytes: int = 1024) -> bool:
+    try:
+        return bool(jalur and os.path.exists(jalur) and os.path.getsize(jalur) > min_bytes)
+    except OSError:
+        return False
+
+
+def _hapus_aman_windows(jalur: str):
+    if not jalur:
+        return
+    for jeda in (0.0, 0.15):
+        if jeda > 0:
+            time.sleep(jeda)
+        try:
+            if os.path.exists(jalur):
+                os.remove(jalur)
+            return
+        except (PermissionError, OSError, Exception):
+            continue
+
+
 def _ekstrak_segmen_landscape_90s(
     tautan_youtube: str,
     lokasi_mentah: str,
     waktu_mulai_presisi: float,
-    durasi_potong: int,
+    durasi_potong: float,
     job_id: str,
     durasi_sumber_perkiraan: int = 0,
 ) -> tuple[bool, str]:
     waktu_mulai_str = f"{waktu_mulai_presisi:.2f}"
     perlu_tpad = 0 < durasi_sumber_perkiraan < (durasi_potong + 2)
-    bagian_tpad = f",tpad=stop_mode=clone:stop_duration={durasi_potong}" if perlu_tpad else ""
-    filter_v_mentah = f"scale='min(1280,iw)':-2:flags=bilinear,setsar=1{bagian_tpad}"
+    bagian_tpad = f",tpad=stop_mode=clone:stop_duration={durasi_potong:.2f}" if perlu_tpad else ""
+    filter_v_mentah = f"scale='trunc(min(1280,iw)/2)*2':-2:flags=bilinear,setsar=1{bagian_tpad},format=yuv420p"
     filter_a_mentah = f"apad=whole_dur={durasi_potong:.2f},afade=t=out:st={max(0.5, durasi_potong - 0.35):.2f}:d=0.35"
     catatan_galat = []
 
@@ -806,41 +893,233 @@ def _ekstrak_segmen_landscape_90s(
             arg.extend(["-headers", baris_hdr])
         return arg
 
-    # STRATEGI 1: yt-dlp download_ranges fleksibel (mendukung MP4/WebM/VP9/Opus tanpa gagal muxing)
-    pola_unduh_basis = os.path.join(FOLDER_SEMENTARA, f"dl_{job_id}")
+    # STRATEGI 1: yt-dlp download_ranges dengan format berjenjang + retry otomatis 2x (total 3 percobaan)
+    for percobaan in range(3):
+        pola_unduh_basis = os.path.join(FOLDER_SEMENTARA, f"dl_{job_id}_r{percobaan}")
+        try:
+            opsi_rentang = {
+                "format": FORMAT_YTDLP_ANTI_GAGAL,
+                "outtmpl": f"{pola_unduh_basis}.%(ext)s",
+                "quiet": True,
+                "no_warnings": True,
+                "socket_timeout": 20,
+                "retries": 3,
+                "fragment_retries": 3,
+                "ffmpeg_location": PATH_FFMPEG,
+                "download_ranges": yt_dlp.utils.download_range_func(
+                    None, [(waktu_mulai_presisi, waktu_mulai_presisi + float(durasi_potong) + 2.0)]
+                ),
+            }
+            with yt_dlp.YoutubeDL(opsi_rentang) as pengekstrak:
+                pengekstrak.download([tautan_youtube])
+
+            kandidat_unduh = [
+                p for p in glob.glob(f"{pola_unduh_basis}.*")
+                if not p.endswith(".part") and _file_valid(p, min_bytes=0)
+            ]
+            if kandidat_unduh:
+                berkas_unduh = max(kandidat_unduh, key=os.path.getsize)
+                perintah_norm = [
+                    PATH_FFMPEG,
+                    "-y",
+                    "-i",
+                    berkas_unduh,
+                    "-t",
+                    f"{durasi_potong:.2f}",
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a:0?",
+                    "-r",
+                    "25",
+                    "-vf",
+                    filter_v_mentah,
+                    "-af",
+                    filter_a_mentah,
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "superfast",
+                    "-profile:v",
+                    "main",
+                    "-level",
+                    "4.0",
+                    "-crf",
+                    "23",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "128k",
+                    "-ac",
+                    "2",
+                    lokasi_mentah,
+                ]
+                hasil_norm = subprocess.run(perintah_norm, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
+                if hasil_norm.returncode == 0 and _file_valid(lokasi_mentah, min_bytes=4096):
+                    return True, f"OK (download_ranges try={percobaan + 1})"
+                err_norm = (hasil_norm.stderr or b"").decode("utf-8", errors="ignore")[-200:]
+                catatan_galat.append(f"norm_r{percobaan} rc={hasil_norm.returncode}: {err_norm}")
+            else:
+                catatan_galat.append(f"download_ranges_r{percobaan}: file kosong")
+        except Exception as e1:
+            teks_e1 = str(e1)
+            catatan_galat.append(f"dl_r{percobaan}: {teks_e1[:140]}")
+            if any(kata in teks_e1.lower() for kata in ("private video", "video unavailable", "this video has been removed")):
+                break
+        finally:
+            for p_sisa in glob.glob(f"{pola_unduh_basis}*"):
+                _hapus_aman_windows(p_sisa)
+        if percobaan < 2:
+            time.sleep(1.5 * (percobaan + 1))
+
+    # STRATEGI 2: Direct stream seek FFmpeg dengan fallback format berjenjang + retry 2x
+    for fmt_kandidat in (FORMAT_YTDLP_ANTI_GAGAL, "18/best[ext=mp4]/best"):
+        for percobaan_s in range(2):
+            try:
+                opsi_stream = {
+                    "format": fmt_kandidat,
+                    "quiet": True,
+                    "no_warnings": True,
+                    "socket_timeout": 20,
+                    "retries": 2,
+                }
+                with yt_dlp.YoutubeDL(opsi_stream) as pengekstrak:
+                    info_stream = pengekstrak.extract_info(tautan_youtube, download=False)
+                    format_terpilih = info_stream.get("requested_formats")
+
+                    if format_terpilih and len(format_terpilih) >= 2:
+                        stream_video = format_terpilih[0].get("url")
+                        stream_audio = format_terpilih[1].get("url")
+                        hdr_v = _bangun_arg_header(format_terpilih[0])
+                        hdr_a = _bangun_arg_header(format_terpilih[1])
+                        perintah = [
+                            PATH_FFMPEG,
+                            "-y",
+                            *hdr_v,
+                            "-ss",
+                            waktu_mulai_str,
+                            "-i",
+                            stream_video,
+                            *hdr_a,
+                            "-ss",
+                            waktu_mulai_str,
+                            "-i",
+                            stream_audio,
+                            "-t",
+                            f"{durasi_potong:.2f}",
+                            "-map",
+                            "0:v:0",
+                            "-map",
+                            "1:a:0",
+                            "-r",
+                            "25",
+                            "-vf",
+                            filter_v_mentah,
+                            "-af",
+                            filter_a_mentah,
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "ultrafast",
+                            "-crf",
+                            "23",
+                            "-pix_fmt",
+                            "yuv420p",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "128k",
+                            "-ac",
+                            "2",
+                            lokasi_mentah,
+                        ]
+                        hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
+                        if hasil.returncode == 0 and _file_valid(lokasi_mentah, min_bytes=4096):
+                            return True, "OK (direct dual stream)"
+                        catatan_galat.append(
+                            f"dual_s{percobaan_s} rc={hasil.returncode}: {(hasil.stderr or b'').decode('utf-8', errors='ignore')[-150:]}"
+                        )
+                    elif info_stream.get("url"):
+                        stream_tunggal = info_stream.get("url")
+                        hdr_t = _bangun_arg_header(info_stream)
+                        perintah = [
+                            PATH_FFMPEG,
+                            "-y",
+                            *hdr_t,
+                            "-ss",
+                            waktu_mulai_str,
+                            "-i",
+                            stream_tunggal,
+                            "-t",
+                            f"{durasi_potong:.2f}",
+                            "-r",
+                            "25",
+                            "-vf",
+                            filter_v_mentah,
+                            "-af",
+                            filter_a_mentah,
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "ultrafast",
+                            "-crf",
+                            "23",
+                            "-pix_fmt",
+                            "yuv420p",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "128k",
+                            "-ac",
+                            "2",
+                            lokasi_mentah,
+                        ]
+                        hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
+                        if hasil.returncode == 0 and _file_valid(lokasi_mentah, min_bytes=4096):
+                            return True, "OK (direct single stream)"
+                        catatan_galat.append(
+                            f"single_s{percobaan_s} rc={hasil.returncode}: {(hasil.stderr or b'').decode('utf-8', errors='ignore')[-150:]}"
+                        )
+            except Exception as e2:
+                catatan_galat.append(f"stream_s{percobaan_s}: {str(e2)[:140]}")
+            if percobaan_s == 0:
+                time.sleep(1.5)
+
+    # STRATEGI 3 (Darurat Unduh Penuh Progresif lalu Trim Lokal): jika range/seek HTTP ditolak CDN
+    pola_penuh = os.path.join(FOLDER_SEMENTARA, f"full_{job_id}")
     try:
-        opsi_rentang = {
-            "format": "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
-            "outtmpl": f"{pola_unduh_basis}.%(ext)s",
+        opsi_penuh = {
+            "format": "best[height<=720][ext=mp4]/18/best[ext=mp4]/best",
+            "outtmpl": f"{pola_penuh}.%(ext)s",
             "quiet": True,
             "no_warnings": True,
-            "socket_timeout": 20,
-            "retries": 3,
+            "socket_timeout": 25,
+            "retries": 2,
             "ffmpeg_location": PATH_FFMPEG,
-            "download_ranges": yt_dlp.utils.download_range_func(
-                None, [(waktu_mulai_presisi, waktu_mulai_presisi + float(durasi_potong) + 1.5)]
-            ),
         }
-        with yt_dlp.YoutubeDL(opsi_rentang) as pengekstrak:
+        with yt_dlp.YoutubeDL(opsi_penuh) as pengekstrak:
             pengekstrak.download([tautan_youtube])
-
-        kandidat_unduh = [
-            p for p in glob.glob(f"{pola_unduh_basis}.*")
-            if not p.endswith(".part") and os.path.getsize(p) > 10000
+        kandidat_penuh = [
+            p for p in glob.glob(f"{pola_penuh}.*")
+            if not p.endswith(".part") and _file_valid(p, min_bytes=0)
         ]
-        if kandidat_unduh:
-            berkas_unduh = max(kandidat_unduh, key=os.path.getsize)
-            perintah_norm = [
+        if kandidat_penuh:
+            berkas_penuh = max(kandidat_penuh, key=os.path.getsize)
+            perintah_potong_lokal = [
                 PATH_FFMPEG,
                 "-y",
+                "-ss",
+                waktu_mulai_str,
                 "-i",
-                berkas_unduh,
+                berkas_penuh,
                 "-t",
                 f"{durasi_potong:.2f}",
                 "-r",
                 "25",
                 "-vf",
-                f"scale='min(1280,iw)':-2:flags=bilinear,setsar=1,tpad=stop_mode=clone:stop_duration={durasi_potong:.2f}",
+                filter_v_mentah,
                 "-af",
                 filter_a_mentah,
                 "-c:v",
@@ -859,136 +1138,76 @@ def _ekstrak_segmen_landscape_90s(
                 "2",
                 lokasi_mentah,
             ]
-            hasil_norm = subprocess.run(perintah_norm, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
-            if hasil_norm.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
-                return True, "OK (download_ranges)"
-            err_norm = (hasil_norm.stderr or b"").decode("utf-8", errors="ignore")[-220:]
-            catatan_galat.append(f"FFmpeg norm rc={hasil_norm.returncode}: {err_norm}")
-        else:
-            catatan_galat.append("download_ranges tidak menghasilkan berkas")
-    except Exception as e1:
-        catatan_galat.append(f"download_ranges: {str(e1)[:160]}")
+            hasil_lokal = subprocess.run(perintah_potong_lokal, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
+            if hasil_lokal.returncode == 0 and _file_valid(lokasi_mentah, min_bytes=4096):
+                return True, "OK (full progressive download + local trim)"
+    except Exception as e3:
+        catatan_galat.append(f"full_dl: {str(e3)[:140]}")
     finally:
-        for p_sisa in glob.glob(f"{pola_unduh_basis}*"):
-            try:
-                os.remove(p_sisa)
-            except Exception:
-                pass
-
-    # STRATEGI 2: Direct stream seek FFmpeg (mendukung terpisah maupun progresif tunggal)
-    for fmt_kandidat in (
-        "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
-        "18/best[ext=mp4]/best",
-    ):
-        try:
-            opsi_stream = {
-                "format": fmt_kandidat,
-                "quiet": True,
-                "no_warnings": True,
-                "socket_timeout": 20,
-            }
-            with yt_dlp.YoutubeDL(opsi_stream) as pengekstrak:
-                info_stream = pengekstrak.extract_info(tautan_youtube, download=False)
-                format_terpilih = info_stream.get("requested_formats")
-
-                if format_terpilih and len(format_terpilih) >= 2:
-                    stream_video = format_terpilih[0].get("url")
-                    stream_audio = format_terpilih[1].get("url")
-                    hdr_v = _bangun_arg_header(format_terpilih[0])
-                    hdr_a = _bangun_arg_header(format_terpilih[1])
-                    perintah = [
-                        PATH_FFMPEG,
-                        "-y",
-                        *hdr_v,
-                        "-ss",
-                        waktu_mulai_str,
-                        "-i",
-                        stream_video,
-                        *hdr_a,
-                        "-ss",
-                        waktu_mulai_str,
-                        "-i",
-                        stream_audio,
-                        "-t",
-                        str(durasi_potong),
-                        "-map",
-                        "0:v:0",
-                        "-map",
-                        "1:a:0",
-                        "-r",
-                        "25",
-                        "-vf",
-                        filter_v_mentah,
-                        "-af",
-                        filter_a_mentah,
-                        "-c:v",
-                        "libx264",
-                        "-preset",
-                        "ultrafast",
-                        "-crf",
-                        "23",
-                        "-pix_fmt",
-                        "yuv420p",
-                        "-c:a",
-                        "aac",
-                        "-b:a",
-                        "128k",
-                        "-ac",
-                        "2",
-                        lokasi_mentah,
-                    ]
-                    hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
-                    if hasil.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
-                        return True, f"OK (direct dual stream {fmt_kandidat[:18]})"
-                    catatan_galat.append(
-                        f"dual_stream rc={hasil.returncode}: {(hasil.stderr or b'').decode('utf-8', errors='ignore')[-180:]}"
-                    )
-                elif info_stream.get("url"):
-                    stream_tunggal = info_stream.get("url")
-                    hdr_t = _bangun_arg_header(info_stream)
-                    perintah = [
-                        PATH_FFMPEG,
-                        "-y",
-                        *hdr_t,
-                        "-ss",
-                        waktu_mulai_str,
-                        "-i",
-                        stream_tunggal,
-                        "-t",
-                        str(durasi_potong),
-                        "-r",
-                        "25",
-                        "-vf",
-                        filter_v_mentah,
-                        "-af",
-                        filter_a_mentah,
-                        "-c:v",
-                        "libx264",
-                        "-preset",
-                        "ultrafast",
-                        "-crf",
-                        "23",
-                        "-pix_fmt",
-                        "yuv420p",
-                        "-c:a",
-                        "aac",
-                        "-b:a",
-                        "128k",
-                        "-ac",
-                        "2",
-                        lokasi_mentah,
-                    ]
-                    hasil = subprocess.run(perintah, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
-                    if hasil.returncode == 0 and os.path.exists(lokasi_mentah) and os.path.getsize(lokasi_mentah) > 20000:
-                        return True, f"OK (direct single stream {fmt_kandidat[:18]})"
-                    catatan_galat.append(
-                        f"single_stream rc={hasil.returncode}: {(hasil.stderr or b'').decode('utf-8', errors='ignore')[-180:]}"
-                    )
-        except Exception as e2:
-            catatan_galat.append(f"stream ({fmt_kandidat[:14]}): {str(e2)[:150]}")
+        for p_sisa in glob.glob(f"{pola_penuh}*"):
+            _hapus_aman_windows(p_sisa)
 
     ringkasan_err = " | ".join(catatan_galat)[-450:] or "Tidak ada format stream YouTube yang dapat diakses."
     return False, ringkasan_err
+
+
+def _render_darurat_minimal_ffmpeg(
+    berkas_input: str,
+    lokasi_keluaran: str,
+    durasi_potong: float,
+) -> tuple[bool, str]:
+    """
+    Lapis 2 (Darurat): Perintah FFmpeg paling minimal & aman tanpa filter kompleks
+    (trim + center-crop 9:16 + scale 1080:1920 + audio AAC + micro fade-out)
+    agar user tetap menerima klip MP4 valid dalam kondisi apa pun.
+    """
+    vf_minimal = (
+        "crop='trunc(min(iw,ih*9/16)/2)*2':'trunc(min(ih,iw*16/9)/2)*2',"
+        f"scale={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}:flags=fast_bilinear,setsar=1,format=yuv420p"
+    )
+    af_minimal = f"afade=t=out:st={max(0.5, durasi_potong - 0.35):.2f}:d=0.35"
+    perintah_darurat = [
+        PATH_FFMPEG,
+        "-y",
+        "-i",
+        os.path.abspath(berkas_input),
+        "-t",
+        f"{durasi_potong:.2f}",
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-vf",
+        vf_minimal,
+        "-af",
+        af_minimal,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "superfast",
+        "-profile:v",
+        "main",
+        "-level",
+        "4.0",
+        "-crf",
+        "24",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-ac",
+        "2",
+        "-movflags",
+        "+faststart",
+        os.path.abspath(lokasi_keluaran),
+    ]
+    hasil = subprocess.run(perintah_darurat, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+    if hasil.returncode == 0 and _file_valid(lokasi_keluaran, min_bytes=4096):
+        return True, "Sukses Render Darurat Minimal 9:16 (1080x1920)"
+    err_msg = (hasil.stderr or b"").decode("utf-8", errors="ignore")[-240:]
+    return False, f"Render darurat gagal (rc={hasil.returncode}): {err_msg}"
 
 
 def potong_video_vertikal(
@@ -1006,15 +1225,14 @@ def potong_video_vertikal(
     job_id: str = "",
     durasi_sumber_perkiraan: int = 0,
 ) -> tuple[bool, str]:
-    # Gunakan durasi dinamis 40-90 detik sesuai batas akhir topik (maks 90 detik)
-    durasi_potong = max(15.0, min(float(DURASI_KLIP_WAJIB), float(durasi_potong or DURASI_KLIP_WAJIB)))
+    durasi_potong = max(15.0, min(float(DURASI_MAKS_DENGAN_GRACE) + 0.5, float(durasi_potong or DURASI_KLIP_WAJIB)))
     durasi_bulat = int(round(durasi_potong))
     waktu_mulai_presisi = max(0.0, float(detik_mulai))
-    kode_job = job_id or f"{kode_video}_{uuid.uuid4().hex[:8]}"
+    kode_job = job_id or f"{kode_video}_{uuid.uuid4().hex[:10]}"
     folder_kerja = os.path.abspath(FOLDER_SEMENTARA)
     os.makedirs(folder_kerja, exist_ok=True)
 
-    berkas_landscape = os.path.join(folder_kerja, f"landscape90s_{kode_job}.mp4")
+    berkas_landscape = os.path.join(folder_kerja, f"landscape_{kode_job}.mp4")
     nama_vf_center = f"vf_center_{kode_job}.txt"
     jalur_vf_center = os.path.join(folder_kerja, nama_vf_center)
     berkas_sementara_lain = [berkas_landscape, jalur_vf_center]
@@ -1028,37 +1246,48 @@ def potong_video_vertikal(
             job_id=kode_job,
             durasi_sumber_perkiraan=durasi_sumber_perkiraan,
         )
-        if not ekstrak_ok:
-            pesan_gagal = f"Gagal mengekstrak segmen 90 detik YouTube: {detail_ekstrak}"
+        if not ekstrak_ok or not _file_valid(berkas_landscape, min_bytes=0):
+            pesan_gagal = f"Video YouTube tidak dapat diunduh: {detail_ekstrak}"
             print(f"[SmartCut ERROR] {pesan_gagal}", flush=True)
             return False, pesan_gagal
 
+        # Isolasi Tahap Opsional: Auto Subtitle / Terjemahan tidak boleh menggagalkan seluruh job
         nama_berkas_ass = ""
-        if tambah_subtitle:
-            cues_aktif = list(subtitle_cues or [])
-            if not cues_aktif:
-                cues_aktif = _ekstrak_cue_cadangan_ytdlp(
-                    tautan_youtube=tautan_youtube,
+        tambah_subtitle_efektif = bool(tambah_subtitle)
+        if tambah_subtitle_efektif:
+            try:
+                cues_aktif = list(subtitle_cues or [])
+                if not cues_aktif:
+                    cues_aktif = _ekstrak_cue_cadangan_ytdlp(
+                        tautan_youtube=tautan_youtube,
+                        folder_kerja=folder_kerja,
+                        job_id=kode_job,
+                        mulai_klip=waktu_mulai_presisi,
+                        durasi_potong=durasi_potong,
+                        terjemahkan_id=terjemahkan_id,
+                    )
+                nama_berkas_ass, berkas_sub_dibuat = _buat_berkas_subtitle_klip(
                     folder_kerja=folder_kerja,
                     job_id=kode_job,
-                    mulai_klip=waktu_mulai_presisi,
-                    durasi_potong=durasi_potong,
+                    subtitle_cues=cues_aktif,
+                    teks_cadangan=teks_subtitle,
                     terjemahkan_id=terjemahkan_id,
+                    durasi_potong=durasi_bulat,
+                    gaya_subtitle=gaya_subtitle,
                 )
-            nama_berkas_ass, berkas_sub_dibuat = _buat_berkas_subtitle_klip(
-                folder_kerja=folder_kerja,
-                job_id=kode_job,
-                subtitle_cues=cues_aktif,
-                teks_cadangan=teks_subtitle,
-                terjemahkan_id=terjemahkan_id,
-                durasi_potong=durasi_bulat,
-                gaya_subtitle=gaya_subtitle,
-            )
-            berkas_sementara_lain.extend(berkas_sub_dibuat)
+                berkas_sementara_lain.extend(berkas_sub_dibuat)
+            except Exception as galat_sub:
+                print(
+                    f"[SmartCut WARN] Pembuatan Auto Subtitle/Terjemahan gagal ({galat_sub}); "
+                    f"melanjutkan render video tanpa subtitle.",
+                    flush=True,
+                )
+                tambah_subtitle_efektif = False
+                nama_berkas_ass = ""
 
         daftar_overlay = _susun_filter_overlay_portrait(
             pakai_watermark=pakai_watermark,
-            tambah_subtitle=tambah_subtitle,
+            tambah_subtitle=tambah_subtitle_efektif,
             terjemahkan_id=terjemahkan_id,
             teks_subtitle=teks_subtitle,
             durasi_potong=durasi_bulat,
@@ -1066,85 +1295,119 @@ def potong_video_vertikal(
         )
         filter_overlay_str = ",".join(daftar_overlay)
 
+        # LAPIS 1A (Utama): Active Speaker Tracking (OpenCV/MediaPipe) + Gradient + Watermark + Subtitle
         catatan_ai = ""
-        tracker_siap, _ = cek_ketersediaan_tracker()
-        if tracker_siap:
-            berhasil_ai, pesan_ai = reframe_portrait_active_speaker(
-                jalur_input_mp4=berkas_landscape,
-                jalur_output_mp4=os.path.abspath(lokasi_keluaran),
-                path_ffmpeg=PATH_FFMPEG,
-                durasi_detik=durasi_potong,
-                filter_overlay_tambahan=filter_overlay_str,
-                folder_model=FOLDER_MODEL_AI,
-                dir_kerja=folder_kerja,
-                job_id=kode_job,
+        try:
+            tracker_siap, _ = cek_ketersediaan_tracker()
+            if tracker_siap:
+                berhasil_ai, pesan_ai = reframe_portrait_active_speaker(
+                    jalur_input_mp4=berkas_landscape,
+                    jalur_output_mp4=os.path.abspath(lokasi_keluaran),
+                    path_ffmpeg=PATH_FFMPEG,
+                    durasi_detik=durasi_potong,
+                    filter_overlay_tambahan=filter_overlay_str,
+                    folder_model=FOLDER_MODEL_AI,
+                    dir_kerja=folder_kerja,
+                    job_id=kode_job,
+                )
+                if berhasil_ai and _file_valid(lokasi_keluaran, min_bytes=10000):
+                    return True, pesan_ai
+                catatan_ai = pesan_ai
+                print(f"[SmartCut WARN] Active Speaker fallback ke Center Crop: {pesan_ai}", flush=True)
+        except Exception as galat_ai:
+            catatan_ai = f"Tracker exception: {str(galat_ai)[:120]}"
+            print(f"[SmartCut WARN] Active Speaker crash/timeout, fallback ke Center Crop: {galat_ai}", flush=True)
+
+        # LAPIS 1B (Fallback Center-Crop Penuh): Center-Crop 9:16 genap + Gradient + Watermark + Subtitle
+        try:
+            daftar_filter_center = (
+                [
+                    "crop='trunc(min(iw,ih*9/16)/2)*2':'trunc(min(ih,iw*16/9)/2)*2'",
+                    f"scale={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}:flags=fast_bilinear",
+                    "setsar=1",
+                ]
+                + daftar_overlay
+                + ["format=yuv420p"]
             )
-            if berhasil_ai:
-                return True, pesan_ai
-            catatan_ai = pesan_ai
-            print(f"[SmartCut WARN] Fallback ke Center Crop karena reframing gagal: {pesan_ai}", flush=True)
 
-        # Fallback aman: Safe-Area Center Crop 9:16 + Bottom Gradient + Hardsub ASS (cwd=folder_kerja)
-        daftar_filter_center = [
-            "crop=w=iw:h='if(gte(iw/ih\\,1.0)\\,trunc(ih*0.80/2)*2\\,ih)':x=0:y='if(gte(iw/ih\\,1.0)\\,trunc(ih*0.06/2)*2\\,0)'",
-            f"scale={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}:force_original_aspect_ratio=increase:flags=fast_bilinear",
-            f"crop={LEBAR_PORTRAIT}:{TINGGI_PORTRAIT}",
-            "setsar=1",
-        ] + daftar_overlay
+            with open(jalur_vf_center, "w", encoding="utf-8") as f_vfc:
+                f_vfc.write(",".join(daftar_filter_center))
 
-        with open(jalur_vf_center, "w", encoding="utf-8") as f_vfc:
-            f_vfc.write(",".join(daftar_filter_center))
+            perintah_center = [
+                PATH_FFMPEG,
+                "-y",
+                "-i",
+                os.path.abspath(berkas_landscape),
+                "-t",
+                f"{durasi_potong:.2f}",
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-filter_script:v",
+                nama_vf_center,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "superfast",
+                "-profile:v",
+                "main",
+                "-level",
+                "4.0",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-ac",
+                "2",
+                "-movflags",
+                "+faststart",
+                os.path.abspath(lokasi_keluaran),
+            ]
+            hasil_center = subprocess.run(
+                perintah_center,
+                cwd=folder_kerja,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=360,
+            )
+            if hasil_center.returncode == 0 and _file_valid(lokasi_keluaran, min_bytes=10000):
+                return True, "Sukses memotong segmen Portrait 9:16 (1080x1920 · Center-Crop Fallback)"
+        except Exception as galat_lapis1b:
+            print(f"[SmartCut WARN] Lapis 1B Center-Crop gagal ({galat_lapis1b}), beralih ke Lapis 2 Darurat.", flush=True)
 
-        perintah_center = [
-            PATH_FFMPEG,
-            "-y",
-            "-i",
-            os.path.abspath(berkas_landscape),
-            "-t",
-            f"{durasi_potong:.2f}",
-            "-filter_script:v",
-            nama_vf_center,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-crf",
-            "23",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "copy",
-            "-movflags",
-            "+faststart",
-            os.path.abspath(lokasi_keluaran),
-        ]
-        hasil_center = subprocess.run(
-            perintah_center,
-            cwd=folder_kerja,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=360,
+        # LAPIS 2 (Darurat Minimal Anti-Gagal): Trim + Center-Crop 9:16 + Scale 1080x1920 + Audio AAC murni
+        print("[SmartCut WARN] Menjalankan FFmpeg Lapis 2 (Render Darurat Minimal)...", flush=True)
+        ok_darurat, pesan_darurat = _render_darurat_minimal_ffmpeg(
+            berkas_input=berkas_landscape,
+            lokasi_keluaran=lokasi_keluaran,
+            durasi_potong=durasi_potong,
         )
-        if hasil_center.returncode == 0 and os.path.exists(lokasi_keluaran) and os.path.getsize(lokasi_keluaran) > 20000:
-            info_tambahan = f" (catatan AI: {catatan_ai[:80]})" if catatan_ai else ""
-            return True, f"Sukses memotong segmen Portrait 9:16 (1080x1920 · Center Crop Fallback){info_tambahan}"
-
-        err_center = (hasil_center.stderr or b"").decode("utf-8", errors="ignore")[-300:]
-        pesan_err_akhir = f"FFmpeg Center Crop gagal (rc={hasil_center.returncode}): {err_center} | AI: {catatan_ai[:120]}"
-        print(f"[SmartCut ERROR] {pesan_err_akhir}", flush=True)
-        return False, pesan_err_akhir
+        if ok_darurat:
+            return True, pesan_darurat
+        return False, f"{pesan_darurat} | AI: {catatan_ai[:100]}"
     except Exception as galat:
-        jejak = traceback.format_exc()[-300:]
-        pesan_exc = f"Exception render Portrait 9:16: {str(galat)[:180]} | {jejak}"
+        # Coba Lapis 2 Darurat sekali lagi jika berkas_landscape sudah sempat terunduh
+        if _file_valid(berkas_landscape, min_bytes=4096):
+            try:
+                ok_d, msg_d = _render_darurat_minimal_ffmpeg(berkas_landscape, lokasi_keluaran, durasi_potong)
+                if ok_d:
+                    return True, msg_d
+            except Exception:
+                pass
+        jejak = traceback.format_exc()[-260:]
+        pesan_exc = f"Exception render Portrait 9:16: {str(galat)[:160]} | {jejak}"
         print(f"[SmartCut EXCEPTION] {pesan_exc}", flush=True)
         return False, pesan_exc
     finally:
         for b_hapus in berkas_sementara_lain:
-            if b_hapus and os.path.exists(b_hapus):
-                try:
-                    os.remove(b_hapus)
-                except Exception:
-                    pass
+            _hapus_aman_windows(b_hapus)
+        for sisa_glob in glob.glob(os.path.join(folder_kerja, f"*{kode_job}*")):
+            _hapus_aman_windows(sisa_glob)
 
 
 def proses_klip_latar_belakang(
@@ -1161,23 +1424,57 @@ def proses_klip_latar_belakang(
     # FR-09, UC-07, UC-08: subtitle hanya untuk Premium; terjemahan wajib bergantung pada subtitle.
     tambah_subtitle = bool(tambah_subtitle) and not apakah_akun_free
     terjemahkan_id = bool(terjemahkan_id) and tambah_subtitle
-    kode_job = f"{id_klip}_{kode_video}_{uuid.uuid4().hex[:6]}"
+    kode_job = f"{id_klip}_{uuid.uuid4().hex[:10]}"
     koneksi = buka_koneksi_db()
     kursor = koneksi.cursor()
     try:
         waktu_mulai_1 = time.time()
-        data_segmen = hitung_segmen_ramai(
-            kode_video=kode_video,
-            durasi_total=durasi_detik,
-            judul_video=judul_video,
-            terjemahkan_id=terjemahkan_id,
-        )
+        try:
+            data_segmen = hitung_segmen_ramai(
+                kode_video=kode_video,
+                durasi_total=durasi_detik,
+                judul_video=judul_video,
+                terjemahkan_id=terjemahkan_id,
+            )
+        except Exception as galat_segmen:
+            # Isolasi tahap analisis: jika heatmap/transkrip/SponsorBlock error, gunakan segmen aman 20% durasi
+            print(f"[SmartCut WARN] Analisis segmen gagal ({galat_segmen}), pakai fallback 20% durasi.", flush=True)
+            dur_aman = max(60, int(durasi_detik or 180))
+            dur_klip_aman = min(60, max(35, dur_aman))
+            mulai_aman = max(0, min(max(0, dur_aman - dur_klip_aman), int(dur_aman * 0.20)))
+            selesai_aman = mulai_aman + dur_klip_aman
+            data_segmen = {
+                "start_sec": mulai_aman,
+                "exact_start_sec": float(mulai_aman),
+                "end_sec": selesai_aman,
+                "clip_duration": dur_klip_aman,
+                "exact_clip_duration": float(dur_klip_aman),
+                "source_duration": dur_aman,
+                "timestamp_str": f"{format_waktu(mulai_aman)} - {format_waktu(selesai_aman)} ({dur_klip_aman} Detik)",
+                "transcript": f"Cuplikan utama pada video \"{judul_video}\".",
+                "subtitle_cues": [],
+                "viral_score": 0.65,
+                "signal_source": "Safe 20% Duration Fallback",
+            }
         time.sleep(0.2)
         durasi_ms_1 = int((time.time() - waktu_mulai_1) * 1000)
         sinyal_label = data_segmen.get("signal_source", "Heatmap + Viral Transcript")
         skor_label = data_segmen.get("viral_score", 0.85)
         jml_cue = len(data_segmen.get("subtitle_cues") or [])
         info_sub_log = f" | SubCue:{jml_cue}" if tambah_subtitle else ""
+
+        # Evaluasi Auto-Flagging (age_limit yt-dlp + keyword blocklist judul & transkrip) tanpa auto-ban
+        status_flag, alasan_flag = evaluasi_auto_flag_konten(
+            judul_video=judul_video,
+            teks_transkrip=data_segmen.get("transcript", ""),
+            age_limit=int(data_segmen.get("age_limit") or 0),
+        )
+        if status_flag:
+            kursor.execute(
+                "UPDATE video_clips SET is_flagged = 1, flag_reason = ? WHERE clip_id = ?",
+                (alasan_flag, id_klip),
+            )
+
         kursor.execute(
             "INSERT INTO process_logs (clip_id, process_type, status, execution_time_ms) VALUES (?, ?, ?, ?)",
             (
@@ -1229,7 +1526,9 @@ def proses_klip_latar_belakang(
                 UPDATE video_clips
                 SET file_path = ?, transcript_text = ?, segment_timestamp = ?,
                     status_process = 'Completed',
-                    has_watermark = ?, has_subtitle = ?, subtitle_lang = ?
+                    has_watermark = ?, has_subtitle = ?, subtitle_lang = ?,
+                    is_flagged = MAX(COALESCE(is_flagged, 0), ?),
+                    flag_reason = COALESCE(?, flag_reason)
                 WHERE clip_id = ?
                 """,
                 (
@@ -1239,6 +1538,8 @@ def proses_klip_latar_belakang(
                     1 if apakah_akun_free else 0,
                     1 if tambah_subtitle else 0,
                     "id" if terjemahkan_id else "orig",
+                    status_flag,
+                    alasan_flag,
                     id_klip,
                 ),
             )
@@ -1439,9 +1740,11 @@ def ambil_statistik_admin() -> dict:
 
     kursor.execute("SELECT COUNT(*) AS total FROM users WHERE account_status = 'Premium' AND role != 'admin'")
     premium_berbayar = int(kursor.fetchone()["total"])
-    estimasi_pendapatan_idr = max(nominal_transaksi, premium_berbayar * 39000)
-
     koneksi.close()
+
+    pengaturan_saat_ini = ambil_pengaturan_sistem()
+    harga_premium_aktif = int(pengaturan_saat_ini.get("premium_price_idr", 39000))
+    estimasi_pendapatan_idr = max(nominal_transaksi, premium_berbayar * harga_premium_aktif)
     return {
         "total_pengguna": total_pengguna,
         "total_klip_dibuat": total_klip_dibuat,
@@ -1976,20 +2279,24 @@ def ambil_daftar_klip_admin(batas: int = 50, posisi: int = 0, filter_status: str
     kursor = koneksi.cursor()
     klausa = []
     param = []
-    if filter_status:
+    if filter_status == "Flagged":
+        klausa.append("COALESCE(vc.is_flagged, 0) = 1")
+    elif filter_status:
         klausa.append("vc.status_process = ?")
         param.append(filter_status)
     where_str = f"WHERE {' AND '.join(klausa)}" if klausa else ""
     kueri = f"""
         SELECT vc.clip_id, vc.user_id, vc.youtube_url, vc.video_title, vc.thumbnail_url,
                vc.file_path, vc.status_process, vc.segment_timestamp, vc.has_watermark,
-               vc.has_subtitle, vc.subtitle_lang, vc.created_at,
+               vc.has_subtitle, vc.subtitle_lang,
+               COALESCE(vc.is_flagged, 0) AS is_flagged, vc.flag_reason, vc.created_at,
                u.nama AS nama_pengguna, u.email AS email_pengguna,
+               COALESCE(u.is_active, 1) AS is_active_pengguna, COALESCE(u.role, 'user') AS role_pengguna,
                (SELECT execution_time_ms FROM process_logs pl WHERE pl.clip_id = vc.clip_id ORDER BY pl.log_id DESC LIMIT 1) AS execution_time_ms
         FROM video_clips vc
         LEFT JOIN users u ON u.user_id = vc.user_id
         {where_str}
-        ORDER BY vc.clip_id DESC
+        ORDER BY COALESCE(vc.is_flagged, 0) DESC, vc.clip_id DESC
         LIMIT ? OFFSET ?
     """
     param.extend([max(1, int(batas)), max(0, int(posisi))])
@@ -2595,10 +2902,14 @@ async def app(scope, receive, send):
                 (data_pengguna["user_id"],),
             )
 
+        flag_awal, alasan_flag_awal = evaluasi_auto_flag_konten(info_video["video_title"])
         kursor.execute(
             """
-            INSERT INTO video_clips (user_id, youtube_url, video_title, thumbnail_url, status_process, segment_timestamp, has_watermark, has_subtitle, subtitle_lang)
-            VALUES (?, ?, ?, ?, 'Processing', '00:00 - 01:00 (Dinamis 40-90 Detik)', ?, ?, ?)
+            INSERT INTO video_clips (
+                user_id, youtube_url, video_title, thumbnail_url, status_process,
+                segment_timestamp, has_watermark, has_subtitle, subtitle_lang, is_flagged, flag_reason
+            )
+            VALUES (?, ?, ?, ?, 'Processing', '00:00 - 01:00 (Dinamis 40-90 Detik)', ?, ?, ?, ?, ?)
             """,
             (
                 data_pengguna["user_id"],
@@ -2608,6 +2919,8 @@ async def app(scope, receive, send):
                 1 if apakah_free else 0,
                 1 if (not apakah_free and opsi_subtitle) else 0,
                 "id" if (not apakah_free and opsi_terjemah) else "orig",
+                flag_awal,
+                alasan_flag_awal,
             ),
         )
         koneksi.commit()
@@ -3144,7 +3457,18 @@ async def app(scope, receive, send):
             return
         mentah = await baca_isi_request(receive)
         muatan = json.loads(mentah.decode("utf-8") or "{}")
-        batas_hari = int(muatan.get("days_old", 30))
+        days_old_raw = muatan.get("days_old", 30)
+        if isinstance(days_old_raw, bool) or (isinstance(days_old_raw, float) and not days_old_raw.is_integer()):
+            await kirim_respon_json(send, 400, {"detail": "Parameter days_old harus berupa angka bulat non-negatif."})
+            return
+        try:
+            batas_hari = int(days_old_raw)
+        except (TypeError, ValueError):
+            await kirim_respon_json(send, 400, {"detail": "Parameter days_old harus berupa angka bulat non-negatif."})
+            return
+        if batas_hari < 0:
+            await kirim_respon_json(send, 400, {"detail": "Parameter days_old tidak boleh bernilai negatif."})
+            return
         bersihkan_temp = bool(muatan.get("clean_temp", True))
         hasil_purge = bersihkan_file_klip_lama(batas_hari=batas_hari, bersihkan_temp=bersihkan_temp)
         await kirim_respon_json(

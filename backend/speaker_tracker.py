@@ -668,6 +668,7 @@ def reframe_portrait_active_speaker(
     ]
     if filter_overlay_tambahan:
         daftar_filter.append(filter_overlay_tambahan)
+    daftar_filter.append("format=yuv420p")
 
     folder_eksekusi = os.path.abspath(dir_kerja or os.path.dirname(jalur_input_mp4))
     os.makedirs(folder_eksekusi, exist_ok=True)
@@ -686,18 +687,30 @@ def reframe_portrait_active_speaker(
             os.path.abspath(jalur_input_mp4),
             "-t",
             f"{float(durasi_detik):.2f}",
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
             "-filter_script:v",
             nama_berkas_vf,
             "-c:v",
             "libx264",
             "-preset",
-            "ultrafast",
+            "superfast",
+            "-profile:v",
+            "main",
+            "-level",
+            "4.0",
             "-crf",
             "23",
             "-pix_fmt",
             "yuv420p",
             "-c:a",
-            "copy",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ac",
+            "2",
             "-movflags",
             "+faststart",
             os.path.abspath(jalur_output_mp4),

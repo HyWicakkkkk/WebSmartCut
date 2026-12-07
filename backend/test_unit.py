@@ -83,8 +83,8 @@ class PengujianUnitSmartCut(unittest.TestCase):
         kursor.execute("DELETE FROM users WHERE email IN ('user_biasa_uji@itk.ac.id', 'user_banned_uji@itk.ac.id')")
         kursor.execute(
             """
-            INSERT INTO users (nama, email, password_hash, role, account_status, is_active, sisa_kuota)
-            VALUES (?, ?, ?, 'user', 'Free', 1, 2)
+            INSERT INTO users (nama, email, password_hash, role, account_status, is_active, is_verified, sisa_kuota)
+            VALUES (?, ?, ?, 'user', 'Free', 1, 1, 2)
             """,
             ("Mahasiswa Uji Biasa", "user_biasa_uji@itk.ac.id", sandi_hash),
         )
@@ -92,8 +92,8 @@ class PengujianUnitSmartCut(unittest.TestCase):
 
         kursor.execute(
             """
-            INSERT INTO users (nama, email, password_hash, role, account_status, is_active, sisa_kuota)
-            VALUES (?, ?, ?, 'user', 'Free', 0, 2)
+            INSERT INTO users (nama, email, password_hash, role, account_status, is_active, is_verified, sisa_kuota)
+            VALUES (?, ?, ?, 'user', 'Free', 0, 1, 2)
             """,
             ("Mahasiswa Uji Banned", "user_banned_uji@itk.ac.id", sandi_hash),
         )
@@ -382,6 +382,40 @@ class PengujianUnitSmartCut(unittest.TestCase):
         # 4. Uji fungsi internal pembersihan langsung
         hasil_bersih = bersihkan_file_klip_lama(batas_hari=999, bersihkan_temp=False)
         self.assertTrue(hasil_bersih["success"])
+
+    def test_auto_flagging_konten_dan_storage_purge_negatif(self):
+        from main import evaluasi_auto_flag_konten
+
+        f_aman, r_aman = evaluasi_auto_flag_konten("Podcast Produktivitas Mahasiswa", "Tips belajar efektif.")
+        self.assertEqual((f_aman, r_aman), (0, None))
+
+        f_age, r_age = evaluasi_auto_flag_konten("Trailer Film", "", age_limit=18)
+        self.assertEqual(f_age, 1)
+        self.assertIn("18+", r_age)
+
+        f_judol, r_judol = evaluasi_auto_flag_konten("Berita Terbaru", "Promosi situs slot gacor maxwin dan judol.")
+        self.assertEqual(f_judol, 1)
+        self.assertIn("Judi Online", r_judol)
+
+        f_sara, r_sara = evaluasi_auto_flag_konten("Edukasi Anti Ujaran Kebencian", "Cegah radikalisme.")
+        self.assertEqual(f_sara, 1)
+        self.assertIn("SARA", r_sara)
+
+        token_admin = buat_token_sesi(
+            id_pengguna=self.id_admin,
+            email_pengguna="admin@smartcut.com",
+            status_akun="Premium",
+            peran_pengguna="admin",
+        )
+        kode_neg, _ = jalankan_korutin(
+            panggil_endpoint_uji(
+                "POST",
+                "/api/admin/storage/purge",
+                muatan_body={"days_old": -3},
+                token_jwt=token_admin,
+            )
+        )
+        self.assertEqual(kode_neg, 400)
 
 
 if __name__ == "__main__":

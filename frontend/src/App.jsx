@@ -34,7 +34,7 @@ import {
   Video
 } from 'lucide-react';
 
-const ALAMAT_SERVER = 'http://127.0.0.1:8000';
+const ALAMAT_SERVER = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
 
 function Sparkline({ data = [30, 35, 32, 40, 38, 45, 42, 50, 48, 55], good = true }) {
   const min = Math.min(...data);
@@ -2593,13 +2593,23 @@ export default function App() {
               </div>
 
               {/* STATISTIK RINGKAS AUDIT KLIP */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div className="p-3.5 rounded-xl border border-zinc-200/80 bg-white shadow-xs">
                   <div className="flex items-center justify-between text-zinc-400 mb-1">
                     <span className="text-[11px] font-medium text-zinc-500">Total Klip Diproses</span>
                     <Film className="size-4 text-zinc-400" />
                   </div>
                   <p className="font-heading text-xl font-bold text-zinc-900">{daftarKlipAdmin.length}</p>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-rose-200/80 bg-rose-50/50 shadow-xs">
+                  <div className="flex items-center justify-between text-rose-600 mb-1">
+                    <span className="text-[11px] font-semibold text-rose-700">Prioritas Audit (Flagged)</span>
+                    <AlertCircle className="size-4 text-rose-600" />
+                  </div>
+                  <p className="font-heading text-xl font-bold text-rose-700">
+                    {daftarKlipAdmin.filter((c) => Number(c.is_flagged) === 1).length}
+                  </p>
                 </div>
 
                 <div className="p-3.5 rounded-xl border border-emerald-200/80 bg-emerald-50/40 shadow-xs">
@@ -2632,16 +2642,20 @@ export default function App() {
 
               {/* FILTER STATUS KLIP */}
               <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-xs text-zinc-500 font-medium">Filter Status:</span>
-                  {['', 'Completed', 'Processing', 'Failed'].map((st) => (
+                  {['', 'Flagged', 'Completed', 'Processing', 'Failed'].map((st) => (
                     <button
                       key={st}
                       type="button"
                       onClick={() => setFilterStatusKlipAdmin(st)}
                       className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
                         filterStatusKlipAdmin === st
-                          ? 'bg-[#004D3E] text-white'
+                          ? st === 'Flagged'
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-[#004D3E] text-white'
+                          : st === 'Flagged'
+                          ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
                           : 'bg-zinc-100 hover:bg-zinc-200 text-zinc-600'
                       }`}
                     >
@@ -2650,7 +2664,7 @@ export default function App() {
                   ))}
                 </div>
                 <span className="text-[11px] text-zinc-400">
-                  Menampilkan {daftarKlipAdmin.length} klip
+                  Menampilkan {daftarKlipAdmin.length} klip (Flagged diprioritaskan di atas)
                 </span>
               </div>
 
@@ -2675,23 +2689,45 @@ export default function App() {
                         </td>
                       </tr>
                     ) : (
-                      daftarKlipAdmin.map((klip) => (
-                        <tr key={klip.clip_id} className="hover:bg-zinc-50/70 transition">
-                          <td className="px-4 py-3 max-w-[220px]">
-                            <span className="font-mono text-[10px] text-zinc-400 block">#{klip.clip_id}</span>
+                      [...daftarKlipAdmin]
+                        .sort((a, b) => Number(b.is_flagged || 0) - Number(a.is_flagged || 0) || b.clip_id - a.clip_id)
+                        .map((klip) => {
+                          const apakahFlagged = Number(klip.is_flagged) === 1;
+                          return (
+                        <tr
+                          key={klip.clip_id}
+                          className={`transition ${apakahFlagged ? 'bg-rose-50/60 hover:bg-rose-50' : 'hover:bg-zinc-50/70'}`}
+                        >
+                          <td className="px-4 py-3 max-w-[240px]">
+                            <div className="flex items-center gap-1.5 mb-0.5">
+                              <span className="font-mono text-[10px] text-zinc-400">#{klip.clip_id}</span>
+                              {apakahFlagged && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold uppercase tracking-wide">
+                                  <AlertCircle className="size-2.5" />
+                                  <span>Flagged</span>
+                                </span>
+                              )}
+                            </div>
                             <span className="font-semibold text-zinc-900 truncate block" title={klip.video_title}>
                               {klip.video_title || 'Video YouTube'}
                             </span>
+                            {apakahFlagged && klip.flag_reason && (
+                              <span className="mt-1 inline-block rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                                Alasan: {klip.flag_reason}
+                              </span>
+                            )}
                             {klip.youtube_url && (
-                              <a
-                                href={klip.youtube_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-[10px] text-[#004D3E] hover:underline"
-                              >
-                                <span>Lihat Sumber</span>
-                                <ExternalLink className="size-2.5" />
-                              </a>
+                              <div className="mt-0.5">
+                                <a
+                                  href={klip.youtube_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 text-[10px] text-[#004D3E] hover:underline"
+                                >
+                                  <span>Lihat Sumber</span>
+                                  <ExternalLink className="size-2.5" />
+                                </a>
+                              </div>
                             )}
                           </td>
                           <td className="px-4 py-3">
@@ -2739,21 +2775,38 @@ export default function App() {
                             )}
                           </td>
                           <td className="px-4 py-3 text-right">
-                            {klip.file_path && klip.status_process === 'Completed' ? (
-                              <a
-                                href={`${ALAMAT_SERVER}/api/videos/download/${klip.clip_id}?token=${encodeURIComponent(tokenSesi)}`}
-                                download
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-xs font-medium transition cursor-pointer"
-                              >
-                                <Download className="size-3" />
-                                <span>Unduh</span>
-                              </a>
-                            ) : (
-                              <span className="text-zinc-300 text-xs">-</span>
-                            )}
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {apakahFlagged && klip.role_pengguna !== 'admin' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setKataKunciPengguna(klip.email_pengguna || klip.nama_pengguna || '');
+                                    setTabAktif('users');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition cursor-pointer"
+                                  title="Tinjau pengguna untuk eksekusi Ban (UC-12)"
+                                >
+                                  <Shield className="size-3" />
+                                  <span>{Number(klip.is_active_pengguna) === 0 ? 'Sudah Banned' : 'Tinjau / Ban'}</span>
+                                </button>
+                              )}
+                              {klip.file_path && klip.status_process === 'Completed' ? (
+                                <a
+                                  href={`${ALAMAT_SERVER}/api/videos/download/${klip.clip_id}?token=${encodeURIComponent(tokenSesi)}`}
+                                  download
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-xs font-medium transition cursor-pointer"
+                                >
+                                  <Download className="size-3" />
+                                  <span>Unduh</span>
+                                </a>
+                              ) : (
+                                !apakahFlagged && <span className="text-zinc-300 text-xs">-</span>
+                              )}
+                            </div>
                           </td>
                         </tr>
-                      ))
+                          );
+                        })
                     )}
                   </tbody>
                 </table>

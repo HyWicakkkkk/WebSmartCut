@@ -8,6 +8,10 @@ import yt_dlp
 
 DURASI_MIN_KLIP = 40
 DURASI_MAX_KLIP = 90
+GRACE_PENUTUP_DETIK = 8.0
+DURASI_MAKS_DENGAN_GRACE = int(DURASI_MAX_KLIP + GRACE_PENUTUP_DETIK)  # 98 detik maks
+DURASI_MIN_MUNDUR_UTUH = 35.0
+PADDING_EKOR_AUDIO = 0.40
 DURASI_KLIP_WAJIB = DURASI_MAX_KLIP
 
 STOPWORDS_TOPIK = {
@@ -622,64 +626,96 @@ def cari_akhir_topik_pertama(
     durasi_total: int,
     durasi_min: int = DURASI_MIN_KLIP,
     durasi_max: int = DURASI_MAX_KLIP,
+    batas_keras_maks: float | None = None,
 ) -> tuple[float, str]:
     """
-    Mendeteksi batas akhir topik pertama secara dinamis pada rentang [durasi_min, durasi_max]
-    agar klip berhenti utuh setelah argumen/cerita selesai tanpa menyeret awal topik ke-2.
-    Mengembalikan (detik_selesai_optimal, alasan_batas).
+    Mendeteksi titik akhir (hilir) yang tuntas:
+    - Grace window +8 detik (maks 98s) khusus merampungkan kalimat terakhir yang sedang berjalan.
+    - Prioritas akhir kalimat bertanda baca final (.!?), frasa kesimpulan, atau jeda >= 0.4s.
+    - Mundur ke akhir kalimat utuh sebelumnya (>= 35s) bila batas atas jatuh di tengah kalimat.
+    - Tambah audio tail +0.4s setelah kata terakhir agar penutup tidak tercekik.
     """
-    batas_maks_abs = min(float(durasi_total), mulai + float(durasi_max))
+    batas_normal = min(float(durasi_total), mulai + float(durasi_max))
+    batas_grace = min(float(durasi_total), mulai + float(durasi_max) + GRACE_PENUTUP_DETIK)
+    if batas_keras_maks is not None:
+        batas_normal = min(batas_normal, batas_keras_maks)
+        batas_grace = min(batas_grace, batas_keras_maks)
+
     if not kalimat_list:
-        return round(min(batas_maks_abs, mulai + float(durasi_max)), 2), "Fixed Max Window (No Transcript)"
+        return round(batas_normal, 2), "Fixed Max Window (No Transcript)"
 
     kalimat_dalam = [
         k for k in kalimat_list
-        if k["end"] > (mulai + 0.5) and k["start"] < (batas_maks_abs - 0.3)
+        if k["end"] > (mulai + 0.5) and k["start"] < (batas_normal - 0.1)
     ]
     if not kalimat_dalam:
-        return round(min(batas_maks_abs, mulai + float(durasi_max)), 2), "Fixed Max Window"
+        return round(batas_normal, 2), "Fixed Max Window"
 
-    # Kumpulkan kosakata inti topik ke-1 dari 30 detik pertama (atau 4 kalimat awal)
     kosa_inti = set()
     for idx_k, k in enumerate(kalimat_dalam):
         if k["start"] <= (mulai + 30.0) or idx_k < 4:
             kosa_inti.update(_ekstrak_kata_konten(k["text"]))
 
     kandidat_akhir = []
+    kandidat_utuh_mundur = []
+
     for idx, k in enumerate(kalimat_dalam):
         durasi_k = k["end"] - mulai
-        if durasi_k < (durasi_min - 1.5) or k["end"] > (batas_maks_abs - 0.15):
+        # Izinkan kalimat yang dimulai sebelum 90s selesai utuh di dalam grace window (+8s -> maks 98s)
+        if durasi_k < DURASI_MIN_MUNDUR_UTUH or k["end"] > (batas_grace - 0.05):
             continue
 
-        k_berikut = kalimat_dalam[idx + 1] if (idx + 1) < len(kalimat_dalam) else None
-        if k_berikut is None:
-            # Cari kalimat setelahnya di daftar penuh untuk mengecek apakah ada topik baru
-            idx_penuh = next((j for j, item in enumerate(kalimat_list) if item is k), -1)
-            if idx_penuh != -1 and (idx_penuh + 1) < len(kalimat_list):
-                k_berikut = kalimat_list[idx_penuh + 1]
-
+        idx_penuh = next((j for j, item in enumerate(kalimat_list) if item is k), -1)
+        k_berikut = (
+            kalimat_list[idx_penuh + 1]
+            if (idx_penuh != -1 and (idx_penuh + 1) < len(kalimat_list))
+            else None
+        )
         jeda_sesudah = (k_berikut["start"] - k["end"]) if k_berikut else max(1.0, k.get("pause_after", 1.0))
 
-        # 1. Sinyal penutup / kesimpulan pada kalimat k
-        teks_k_low = k["text"].lower()
+        teks_strip = k["text"].rstrip()
+        teks_k_low = teks_strip.lower()
         kata_k = re.findall(r"[a-zA-Z0-9]+", teks_k_low)
         kata_akhir = kata_k[-1] if kata_k else ""
-        skor_tutup = 0.0
-        if k["text"].rstrip().endswith((".", "!")):
-            skor_tutup += 0.25
-        if any(p in teks_k_low for p in KATA_PENUTUP_GAGASAN):
-            skor_tutup += 0.32
-        if kata_akhir in KATA_SAMBUNG_MENGGANTUNG:
-            skor_tutup -= 0.38
 
-        # 2. Sinyal perpindahan topik (topic shift) pada kalimat berikutnya
+        tanda_baca_final = teks_strip.endswith((".", "!", "?"))
+        punya_frasa_penutup = any(p in teks_k_low for p in KATA_PENUTUP_GAGASAN)
+        jeda_hening_jelas = jeda_sesudah >= 0.40
+        menggantung = kata_akhir in KATA_SAMBUNG_MENGGANTUNG
+
+        # Hitung ekor audio +0.40s setelah kata terakhir tanpa menabrak awal kalimat berikutnya
+        if k_berikut is not None:
+            ekor_aman = min(PADDING_EKOR_AUDIO, max(0.12, jeda_sesudah - 0.05)) if jeda_sesudah > 0.12 else 0.08
+            akhir_aman = min(batas_grace, k["end"] + ekor_aman, k_berikut["start"] - 0.03)
+        else:
+            akhir_aman = min(batas_grace, k["end"] + PADDING_EKOR_AUDIO)
+        akhir_aman = max(mulai + DURASI_MIN_MUNDUR_UTUH, akhir_aman)
+
+        apakah_kalimat_tuntas = (tanda_baca_final or jeda_hening_jelas or punya_frasa_penutup) and not menggantung
+        if apakah_kalimat_tuntas:
+            kandidat_utuh_mundur.append((akhir_aman, tanda_baca_final, jeda_sesudah, punya_frasa_penutup))
+
+        # Evaluasi topic-shift utama pada rentang >= durasi_min (atau grace window kalimat berjalan)
+        if durasi_k < (durasi_min - 1.5):
+            continue
+
+        skor_tutup = 0.0
+        if tanda_baca_final:
+            skor_tutup += 0.30
+        if punya_frasa_penutup:
+            skor_tutup += 0.32
+        if jeda_hening_jelas:
+            skor_tutup += 0.20
+        if menggantung:
+            skor_tutup -= 0.45
+
         skor_shift = 0.0
         if jeda_sesudah >= 1.2:
             skor_shift += 0.45
         elif jeda_sesudah >= 0.70:
             skor_shift += 0.28
-        elif jeda_sesudah >= 0.45:
-            skor_shift += 0.14
+        elif jeda_sesudah >= 0.40:
+            skor_shift += 0.16
 
         if k_berikut is not None:
             teks_next_low = k_berikut["text"].lower()
@@ -687,38 +723,38 @@ def cari_akhir_topik_pertama(
             kata_awal_next = kata_next[0] if kata_next else ""
             if "?" in teks_next_low or kata_awal_next in PENANDA_GESER_TOPIK:
                 skor_shift += 0.34
-            # Penurunan kemiripan leksikal terhadap kosakata inti topik 1
             kosa_next = _ekstrak_kata_konten(teks_next_low)
             if len(kosa_inti) >= 5 and len(kosa_next) >= 3:
-                irisan = len(kosa_inti & kosa_next)
-                sim = irisan / float(len(kosa_next))
+                sim = len(kosa_inti & kosa_next) / float(len(kosa_next))
                 if sim <= 0.12:
                     skor_shift += 0.24
 
         skor_batas = skor_tutup + skor_shift
-        # Padding napas audio 0.30 - 0.45s tanpa melewati awal kalimat topik berikutnya
-        ruang_napas = min(0.45, max(0.25, jeda_sesudah * 0.45)) if jeda_sesudah > 0.2 else 0.15
-        if k_berikut is not None:
-            akhir_aman = min(batas_maks_abs, k["end"] + ruang_napas, k_berikut["start"] - 0.05)
-        else:
-            akhir_aman = min(batas_maks_abs, k["end"] + 0.35)
-        akhir_aman = max(mulai + float(durasi_min), min(batas_maks_abs, akhir_aman))
+        dalam_grace = k["end"] > batas_normal
+        kandidat_akhir.append((skor_batas, apakah_kalimat_tuntas, akhir_aman, dalam_grace))
 
-        kandidat_akhir.append((skor_batas, skor_shift, akhir_aman, idx))
+    # 1. Berhenti lebih awal pada batas pergantian topik / kesimpulan yang tuntas
+    kandidat_kuat = [it for it in kandidat_akhir if it[0] >= 0.62 and it[1] and not it[3]]
+    if kandidat_kuat:
+        terbaik = max(kandidat_kuat[:4], key=lambda it: it[0])
+        return round(terbaik[2], 2), "Dynamic Topic-Shift Boundary"
+
+    # 2. Jika kalimat terakhir dekat 90s menyeberang ke grace window (+8s) dan tuntas, selesaikan kalimatnya
+    kandidat_grace_utuh = [it for it in kandidat_akhir if it[3] and it[1]]
+    if kandidat_grace_utuh:
+        # Ambil kalimat utuh pertama di grace window agar argumen selesai tanpa menyeret kalimat baru lagi
+        return round(kandidat_grace_utuh[0][2], 2), "Grace Window Complete Sentence (+8s)"
+
+    # 3. Mundurkan ke akhir kalimat utuh sebelumnya (>= 35s) daripada memotong di tengah kalimat/kata
+    if kandidat_utuh_mundur:
+        akhir_mundur = max(kandidat_utuh_mundur, key=lambda it: it[0])
+        return round(akhir_mundur[0], 2), "Clean Sentence-End Rollback"
 
     if kandidat_akhir:
-        # Prioritaskan titik potong yang punya sinyal pergantian topik/kesimpulan kuat (berhenti lebih awal)
-        kandidat_kuat = [item for item in kandidat_akhir if item[0] >= 0.58]
-        if kandidat_kuat:
-            # Pilih batas topik pertama yang paling jelas setelah minimal 40 detik
-            terbaik = max(kandidat_kuat[:4], key=lambda item: item[0])
-            return round(terbaik[2], 2), "Dynamic Topic-Shift Boundary"
+        kalimat_terakhir = max(kandidat_akhir, key=lambda it: it[2])
+        return round(kalimat_terakhir[2], 2), "Sentence Boundary Fallback"
 
-        # Jika tidak ada topic-shift tajam, potong di akhir kalimat utuh terakhir sebelum 90 detik
-        kalimat_akhir_utuh = sorted(kandidat_akhir, key=lambda item: item[2], reverse=True)[0]
-        return round(kalimat_akhir_utuh[2], 2), "Clean Sentence-End (<90s)"
-
-    return round(min(batas_maks_abs, mulai + float(durasi_max)), 2), "Max 90s Window"
+    return round(batas_normal, 2), "Max Window Fallback"
 
 
 def pilih_segmen_viral(
@@ -736,6 +772,7 @@ def pilih_segmen_viral(
     kode_bahasa_sub = ""
     kalimat_list = []
     chapters_video = []
+    batas_usia_video = 0
     url_audio_fallback = ""
 
     try:
@@ -746,6 +783,7 @@ def pilih_segmen_viral(
                 durasi_meta = int(float(info_ekstrak.get("duration") or 0))
                 if durasi_meta > 0:
                     durasi_total = durasi_meta
+                batas_usia_video = int(float(info_ekstrak.get("age_limit") or 0))
                 hm = info_ekstrak.get("heatmap")
                 if isinstance(hm, list) and len(hm) > 0:
                     daftar_heatmap = hm
@@ -765,7 +803,10 @@ def pilih_segmen_viral(
     except Exception:
         pass
 
-    interval_terlarang = ambil_interval_terlarang_endorse(kode_video, chapters_video, kalimat_list)
+    try:
+        interval_terlarang = ambil_interval_terlarang_endorse(kode_video, chapters_video, kalimat_list)
+    except Exception:
+        interval_terlarang = []
 
     # Jika durasi sumber <= 40 detik, gunakan durasi minimal 40 detik (atau durasi sumber)
     if durasi_total <= durasi_min:
@@ -865,13 +906,17 @@ def pilih_segmen_viral(
                         break
                     posisi_bersih += 5.0
             mulai_presisi = round(max(0.0, min(batas_maks_mulai, terbaik_mulai)), 2)
-            # Deteksi akhir topik pertama secara dinamis pada rentang 40 - 90 detik
+            batas_endorse_awal = _batas_akhir_bebas_endorse(
+                mulai_presisi, interval_terlarang, durasi_maks + GRACE_PENUTUP_DETIK
+            )
+            # Deteksi akhir topik pertama secara dinamis (termasuk grace window +8s maks 98s & rollback >=35s)
             selesai_presisi, alasan_batas = cari_akhir_topik_pertama(
                 kalimat_list=kalimat_list,
                 mulai=mulai_presisi,
                 durasi_total=durasi_total,
                 durasi_min=durasi_min,
                 durasi_max=durasi_maks,
+                batas_keras_maks=batas_endorse_awal,
             )
             skor_akhir = round(max(0.1, min(0.99, skor_tertinggi)), 2)
             if punya_heatmap and punya_transkrip:
@@ -887,26 +932,28 @@ def pilih_segmen_viral(
                 sinyal_utama = "Audio Energy Peak Fallback"
                 skor_akhir = 0.72
             else:
-                nilai_unik = sum(ord(k) for k in kode_video)
-                b_bawah = max(5, int(durasi_total * 0.15))
-                b_atas = max(b_bawah + 1, min(int(batas_maks_mulai), int(durasi_total * 0.60)))
-                mulai_presisi = float(min(int(batas_maks_mulai), b_bawah + (nilai_unik % max(1, b_atas - b_bawah))))
-                sinyal_utama = "Heuristic Retention Window Fallback"
+                # Fallback aman di sekitar 20% durasi video
+                mulai_presisi = float(min(int(batas_maks_mulai), max(0, int(durasi_total * 0.20))))
+                sinyal_utama = "Safe 20% Duration Fallback"
                 skor_akhir = 0.65
             selesai_presisi = round(min(float(durasi_total), mulai_presisi + 60.0), 2)
 
-        # Hard-stop: potong di akhir kalimat sebelum interval endorse pertama
-        lantai_durasi = float(durasi_min)
-        batas_endorse = _batas_akhir_bebas_endorse(mulai_presisi, interval_terlarang, durasi_maks)
+        # Hard-stop: potong di akhir kalimat sebelum interval endorse pertama (+0.4s tail aman)
+        lantai_durasi = DURASI_MIN_MUNDUR_UTUH
+        batas_maks_final = float(DURASI_MAKS_DENGAN_GRACE)
+        batas_endorse = _batas_akhir_bebas_endorse(mulai_presisi, interval_terlarang, batas_maks_final)
         if batas_endorse is not None and selesai_presisi > batas_endorse:
             akhir_kalimat = [
                 k["end"] for k in kalimat_list
                 if mulai_presisi + DURASI_MIN_SETELAH_ENDORSE <= k["end"] <= batas_endorse
             ]
-            selesai_presisi = min(max(akhir_kalimat) + 0.35, batas_endorse) if akhir_kalimat else batas_endorse - 0.1
-            lantai_durasi = DURASI_MIN_SETELAH_ENDORSE
+            selesai_presisi = (
+                min(max(akhir_kalimat) + PADDING_EKOR_AUDIO, batas_endorse - 0.03)
+                if akhir_kalimat
+                else batas_endorse - 0.1
+            )
             sinyal_utama += " + Anti-Endorse Hard-Stop"
-        durasi_aktual = round(max(lantai_durasi, min(float(durasi_maks), selesai_presisi - mulai_presisi)), 2)
+        durasi_aktual = round(max(lantai_durasi, min(batas_maks_final, selesai_presisi - mulai_presisi)), 2)
         detik_mulai = int(round(mulai_presisi))
         detik_selesai = detik_mulai + int(round(durasi_aktual))
 
@@ -955,6 +1002,7 @@ def pilih_segmen_viral(
         "transcript": ringkasan_teks,
         "subtitle_cues": subtitle_cues,
         "subtitle_source_lang": kode_bahasa_sub,
+        "age_limit": batas_usia_video,
         "viral_score": skor_akhir,
         "signal_source": sinyal_utama,
     }
