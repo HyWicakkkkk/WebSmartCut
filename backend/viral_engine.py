@@ -543,6 +543,74 @@ def _skor_kerapian_batas_kalimat(kalimat_list: list[dict], mulai: float, selesai
     return min(1.0, 0.45 * skor_awal + 0.45 * skor_akhir + bonus_utuh)
 
 
+KATA_CHAPTER_IKLAN = ("iklan", "sponsor", "endorse", "promo", "ads", "advert", "paid partnership")
+FRASA_CTA_ENDORSE = (
+    "disponsori", "kode promo", "voucher", "link di deskripsi", "cek deskripsi", "sponsored by",
+    "use code", "promo code", "kode diskon", "link deskripsi", "brought to you by", "diskon spesial",
+)
+DURASI_MIN_SETELAH_ENDORSE = 35.0
+
+
+def ambil_interval_terlarang_endorse(kode_video: str, chapters: list, kalimat_list: list[dict]) -> list[tuple[float, float]]:
+    """Gabungkan interval endorse/sponsor dari SponsorBlock, chapters yt-dlp, dan kepadatan frasa CTA transkrip."""
+    interval = []
+
+    # 1. SponsorBlock (timeout 3s, abaikan jika error/404)
+    try:
+        kategori = urllib.parse.quote('["sponsor","selfpromo"]')
+        url_sb = f"https://sponsor.ajay.app/api/skipSegments?videoID={kode_video}&categories={kategori}"
+        for item in json.loads(_unduh_teks_url(url_sb, batas_detik=3)):
+            s, e = item.get("segment", [None, None])[:2]
+            if s is not None and e is not None and e > s:
+                interval.append((float(s), float(e)))
+    except Exception:
+        pass
+
+    # 2. Chapters YouTube yang judulnya bernuansa iklan/sponsor
+    for ch in chapters or []:
+        judul = str(ch.get("title") or "").lower()
+        if any(k in judul for k in KATA_CHAPTER_IKLAN):
+            s, e = ch.get("start_time"), ch.get("end_time")
+            if s is not None and e is not None and e > s:
+                interval.append((float(s), float(e)))
+
+    # 3. Transkrip: klaster kalimat dengan >= 2 frasa CTA (hindari false positive 1 frasa)
+    klaster = None
+    for k in kalimat_list or []:
+        jumlah = sum(1 for f in FRASA_CTA_ENDORSE if f in k["text"].lower())
+        if jumlah == 0:
+            continue
+        if klaster and k["start"] - klaster[1] <= 20.0:
+            klaster = [klaster[0], k["end"], klaster[2] + jumlah]
+        else:
+            if klaster and klaster[2] >= 2:
+                interval.append((klaster[0], klaster[1] + 3.0))
+            klaster = [k["start"], k["end"], jumlah]
+    if klaster and klaster[2] >= 2:
+        interval.append((klaster[0], klaster[1] + 3.0))
+
+    interval.sort()
+    gabungan = []
+    for s, e in interval:
+        if gabungan and s <= gabungan[-1][1]:
+            gabungan[-1] = (gabungan[-1][0], max(gabungan[-1][1], e))
+        else:
+            gabungan.append((s, e))
+    return gabungan
+
+
+def _batas_akhir_bebas_endorse(mulai: float, interval: list, durasi_maks: float):
+    """Kembalikan batas akhir maksimum klip bebas endorse, atau None jika kandidat tidak layak."""
+    akhir_maks = mulai + durasi_maks
+    for s, e in interval:
+        if e <= mulai or s >= akhir_maks:
+            continue
+        if s <= mulai or (s - mulai) < DURASI_MIN_SETELAH_ENDORSE:
+            return None
+        return s
+    return akhir_maks
+
+
 def _ekstrak_kata_konten(teks: str) -> set[str]:
     kata = re.findall(r"[a-zA-Z0-9]{4,}", (teks or "").lower())
     return {k for k in kata if k not in STOPWORDS_TOPIK}
@@ -667,6 +735,7 @@ def pilih_segmen_viral(
     cues_mentah = []
     kode_bahasa_sub = ""
     kalimat_list = []
+    chapters_video = []
     url_audio_fallback = ""
 
     try:
@@ -680,6 +749,7 @@ def pilih_segmen_viral(
                 hm = info_ekstrak.get("heatmap")
                 if isinstance(hm, list) and len(hm) > 0:
                     daftar_heatmap = hm
+                chapters_video = info_ekstrak.get("chapters") or []
                 cues_mentah, kode_bahasa_sub = _ambil_cue_transkrip_youtube(
                     info_ekstrak,
                     pengekstrak=pengekstrak,
@@ -694,6 +764,8 @@ def pilih_segmen_viral(
                             break
     except Exception:
         pass
+
+    interval_terlarang = ambil_interval_terlarang_endorse(kode_video, chapters_video, kalimat_list)
 
     # Jika durasi sumber <= 40 detik, gunakan durasi minimal 40 detik (atau durasi sumber)
     if durasi_total <= durasi_min:
@@ -737,6 +809,8 @@ def pilih_segmen_viral(
             skor_tertinggi = -1.0
 
             for m_uji in sorted(kandidat_set):
+                if _batas_akhir_bebas_endorse(m_uji, interval_terlarang, durasi_maks) is None:
+                    continue  # overlap endorse/sponsor -> pindah ke kandidat bersih berikutnya
                 s_uji = min(float(durasi_total), m_uji + durasi_evaluasi_awal)
                 skor_hm = _skor_heatmap_jendela(daftar_heatmap, m_uji, s_uji) if punya_heatmap else 0.0
                 skor_tr = _skor_transkrip_viral_jendela(kalimat_list, m_uji, s_uji) if punya_transkrip else 0.0
@@ -766,6 +840,8 @@ def pilih_segmen_viral(
                     if abs(k["start"] - terbaik_mulai) <= 10.0 and (k["start"] - 0.15) <= batas_maks_mulai
                 ]
                 for m_snap in jendela_halus:
+                    if _batas_akhir_bebas_endorse(m_snap, interval_terlarang, durasi_maks) is None:
+                        continue
                     s_snap = min(float(durasi_total), m_snap + durasi_evaluasi_awal)
                     skor_hm = _skor_heatmap_jendela(daftar_heatmap, m_snap, s_snap) if punya_heatmap else 0.0
                     skor_tr = _skor_transkrip_viral_jendela(kalimat_list, m_snap, s_snap)
@@ -781,6 +857,13 @@ def pilih_segmen_viral(
                         terbaik_mulai = m_snap
                         skor_tertinggi = max(skor_tertinggi, skor_gab)
 
+            if skor_tertinggi < 0 or _batas_akhir_bebas_endorse(terbaik_mulai, interval_terlarang, durasi_maks) is None:
+                posisi_bersih = 0.0
+                while posisi_bersih <= batas_maks_mulai:
+                    if _batas_akhir_bebas_endorse(posisi_bersih, interval_terlarang, durasi_maks) is not None:
+                        terbaik_mulai = posisi_bersih
+                        break
+                    posisi_bersih += 5.0
             mulai_presisi = round(max(0.0, min(batas_maks_mulai, terbaik_mulai)), 2)
             # Deteksi akhir topik pertama secara dinamis pada rentang 40 - 90 detik
             selesai_presisi, alasan_batas = cari_akhir_topik_pertama(
@@ -812,7 +895,18 @@ def pilih_segmen_viral(
                 skor_akhir = 0.65
             selesai_presisi = round(min(float(durasi_total), mulai_presisi + 60.0), 2)
 
-        durasi_aktual = round(max(float(durasi_min), min(float(durasi_maks), selesai_presisi - mulai_presisi)), 2)
+        # Hard-stop: potong di akhir kalimat sebelum interval endorse pertama
+        lantai_durasi = float(durasi_min)
+        batas_endorse = _batas_akhir_bebas_endorse(mulai_presisi, interval_terlarang, durasi_maks)
+        if batas_endorse is not None and selesai_presisi > batas_endorse:
+            akhir_kalimat = [
+                k["end"] for k in kalimat_list
+                if mulai_presisi + DURASI_MIN_SETELAH_ENDORSE <= k["end"] <= batas_endorse
+            ]
+            selesai_presisi = min(max(akhir_kalimat) + 0.35, batas_endorse) if akhir_kalimat else batas_endorse - 0.1
+            lantai_durasi = DURASI_MIN_SETELAH_ENDORSE
+            sinyal_utama += " + Anti-Endorse Hard-Stop"
+        durasi_aktual = round(max(lantai_durasi, min(float(durasi_maks), selesai_presisi - mulai_presisi)), 2)
         detik_mulai = int(round(mulai_presisi))
         detik_selesai = detik_mulai + int(round(durasi_aktual))
 

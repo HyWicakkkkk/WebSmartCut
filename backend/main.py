@@ -761,10 +761,16 @@ def _susun_filter_overlay_portrait(
     # 1. Pasang subtle dark gradient 15% bawah terlebih dahulu
     daftar_overlay = _susun_filter_bottom_gradient_portrait()
 
-    # 2. Pasang watermark khusus akun Free
+    # 2. Pasang watermark anti-crop khusus akun Free (User Premium tetap bersih tanpa watermark)
     if pakai_watermark:
-        daftar_overlay.append(f"drawbox=x=0:y=0:w={LEBAR_PORTRAIT}:h=96:color=indigo@0.85:t=fill")
-        daftar_overlay.append("drawtext=text='Web SmartCut (Free)':fontcolor=white:fontsize=34:x=32:y=30")
+        opsi_font = "fontfile='C\\:/Windows/Fonts/arialbd.ttf':" if os.path.exists(r"C:\Windows\Fonts\arialbd.ttf") else ""
+        fase = "mod(floor(t/6),3)"
+        ekspresi_x = f"if(eq({fase},0),w*0.15,if(eq({fase},1),w*0.50,w*0.18))"
+        ekspresi_y = f"if(eq({fase},0),h*0.28,if(eq({fase},1),h*0.48,h*0.64))"
+        daftar_overlay.append(
+            f"drawtext={opsi_font}text='SmartCut (Free)':fontcolor=white@0.32:fontsize=48:"
+            f"shadowcolor=black@0.4:shadowx=2:shadowy=2:x='{ekspresi_x}':y='{ekspresi_y}'"
+        )
 
     # 3. Burn-in hardsub (.ass) di tahap paling akhir (menggunakan nama relatif di cwd FOLDER_SEMENTARA)
     if tambah_subtitle and nama_berkas_ass:
