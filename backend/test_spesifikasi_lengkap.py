@@ -31,10 +31,14 @@ async def panggil_api(
     query_string: str = "",
     muatan_body: dict = None,
     token_jwt: str = None,
+    extra_headers: dict = None,
 ):
     daftar_header = [(b"content-type", b"application/json")]
     if token_jwt:
         daftar_header.append((b"authorization", f"Bearer {token_jwt}".encode("utf-8")))
+    if extra_headers:
+        for k_h, v_h in extra_headers.items():
+            daftar_header.append((k_h.lower().encode("utf-8"), str(v_h).encode("utf-8")))
 
     cakupan = {
         "type": "http",
@@ -123,6 +127,12 @@ class PengujianSpesifikasiDokumenSmartCut(unittest.TestCase):
             self.DAFTAR_EMAIL_UJI,
         )
         kursor.execute(f"DELETE FROM users WHERE email IN ({tanda})", self.DAFTAR_EMAIL_UJI)
+        kursor.execute(
+            "DELETE FROM registration_guards WHERE guard_key LIKE 'canon:uji_%' OR guard_key LIKE 'canon:ternak%' OR guard_key LIKE 'fp:dev-uji-%' OR guard_key LIKE 'ip:203.0.113.%'"
+        )
+        kursor.execute(
+            "DELETE FROM users WHERE email IN ('ternak1@gmail.com', 't.e.r.n.a.k.1+alias@gmail.com', 'ternak2@yahoo.com', 'ternak3@yahoo.com', 'free_tua_uji@itk.ac.id')"
+        )
 
         # 1. User Free normal (kuota = 2)
         kursor.execute(
@@ -192,6 +202,12 @@ class PengujianSpesifikasiDokumenSmartCut(unittest.TestCase):
             self.DAFTAR_EMAIL_UJI,
         )
         kursor.execute(f"DELETE FROM users WHERE email IN ({tanda})", self.DAFTAR_EMAIL_UJI)
+        kursor.execute(
+            "DELETE FROM registration_guards WHERE guard_key LIKE 'canon:uji_%' OR guard_key LIKE 'canon:ternak%' OR guard_key LIKE 'fp:dev-uji-%' OR guard_key LIKE 'ip:203.0.113.%'"
+        )
+        kursor.execute(
+            "DELETE FROM users WHERE email IN ('ternak1@gmail.com', 't.e.r.n.a.k.1+alias@gmail.com', 'ternak2@yahoo.com', 'ternak3@yahoo.com', 'free_tua_uji@itk.ac.id')"
+        )
         koneksi.commit()
         koneksi.close()
 
@@ -897,6 +913,126 @@ class PengujianSpesifikasiDokumenSmartCut(unittest.TestCase):
         )
         self.assertEqual(kode_f, 200)
         self.assertTrue(all(item["is_flagged"] == 1 for item in daftar_f))
+
+    def test_revisi_dosen_akun_free_hapus_24_jam_dan_anti_ternak(self):
+        """Revisi Dosen: Akun Free > 24 jam otomatis terhapus & blokir ternak akun (disposable, alias Gmail, limit perangkat)."""
+        from main import bersihkan_akun_free_kedaluwarsa
+
+        # 1. Uji hapus otomatis akun Free berusia >= 24 jam (Premium & Admin tetap aman)
+        sekarang = int(time.time())
+        koneksi = buka_koneksi_db()
+        kursor = koneksi.cursor()
+        kursor.execute(
+            """
+            INSERT INTO users (nama, email, password_hash, role, account_status, is_active, is_verified, created_epoch, sisa_kuota)
+            VALUES ('Free Tua', 'free_tua_uji@itk.ac.id', ?, 'user', 'Free', 1, 1, ?, 2)
+            """,
+            (PengujianSpesifikasiDokumenSmartCut.HASH_UJI, sekarang - 90000),
+        )
+        koneksi.commit()
+        koneksi.close()
+
+        hasil_bersih = bersihkan_akun_free_kedaluwarsa(sekarang=sekarang)
+        self.assertGreaterEqual(hasil_bersih["deleted_free_accounts"], 1)
+
+        koneksi = buka_koneksi_db()
+        masih_ada_free = koneksi.execute("SELECT 1 FROM users WHERE email = 'free_tua_uji@itk.ac.id'").fetchone()
+        masih_ada_premium = koneksi.execute("SELECT 1 FROM users WHERE email = 'uji_spec_premium@itk.ac.id'").fetchone()
+        masih_ada_admin = koneksi.execute("SELECT 1 FROM users WHERE email = 'admin@smartcut.com'").fetchone()
+        koneksi.close()
+        self.assertIsNone(masih_ada_free)
+        self.assertIsNotNone(masih_ada_premium)
+        self.assertIsNotNone(masih_ada_admin)
+
+        # 2. Tolak email disposable / temp-mail
+        kode_disp, _ = jalankan(
+            panggil_api(
+                "POST",
+                "/api/auth/register",
+                muatan_body={"nama": "Spam", "email": "spammer@mailinator.com", "password": "Password1234"},
+            )
+        )
+        self.assertEqual(kode_disp, 400)
+
+        # 3. Tolak alias Gmail (dot & +tag) dan batas maks 2 akun per perangkat/IP dalam 24 jam
+        header_dev = {"X-Device-Id": "dev-uji-anti-ternak", "X-Forwarded-For": "203.0.113.55"}
+        with patch("main.kirim_email_otp_smtp", return_value=True):
+            k1, _ = jalankan(
+                panggil_api(
+                    "POST",
+                    "/api/auth/register",
+                    muatan_body={"nama": "Akun 1", "email": "ternak1@gmail.com", "password": "Password1234"},
+                    extra_headers=header_dev,
+                )
+            )
+            self.assertEqual(k1, 201)
+
+            k_alias, _ = jalankan(
+                panggil_api(
+                    "POST",
+                    "/api/auth/register",
+                    muatan_body={"nama": "Akun Alias", "email": "t.e.r.n.a.k.1+alias@gmail.com", "password": "Password1234"},
+                    extra_headers=header_dev,
+                )
+            )
+            self.assertEqual(k_alias, 400)
+
+            k2, _ = jalankan(
+                panggil_api(
+                    "POST",
+                    "/api/auth/register",
+                    muatan_body={"nama": "Akun 2", "email": "ternak2@yahoo.com", "password": "Password1234"},
+                    extra_headers=header_dev,
+                )
+            )
+            self.assertEqual(k2, 201)
+
+            k3, _ = jalankan(
+                panggil_api(
+                    "POST",
+                    "/api/auth/register",
+                    muatan_body={"nama": "Akun 3 Ternak", "email": "ternak3@yahoo.com", "password": "Password1234"},
+                    extra_headers=header_dev,
+                )
+            )
+            self.assertEqual(k3, 429)
+
+    def test_revisi_dosen_batas_durasi_free_10_menit_vs_premium_bebas(self):
+        """Revisi Dosen: Akun Free dibatasi video sumber maks 10 menit (600 detik), Premium bebas durasi."""
+        info_panjang = {
+            "youtube_url": "https://youtu.be/dQw4w9WgXcQ",
+            "video_id": "dQw4w9WgXcQ",
+            "video_title": "Podcast Panjang 45 Menit",
+            "thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            "duration_seconds": 2700,
+        }
+        with patch("main.ambil_info_video_youtube", return_value=info_panjang):
+            kode_free, res_free = jalankan(
+                panggil_api(
+                    "POST",
+                    "/api/videos/create-clip",
+                    muatan_body={"youtube_url": "https://youtu.be/dQw4w9WgXcQ"},
+                    token_jwt=self.token_free,
+                )
+            )
+            self.assertEqual(kode_free, 403)
+            self.assertIn("10 menit", res_free["detail"])
+
+            koneksi = buka_koneksi_db()
+            sisa_free = koneksi.execute("SELECT sisa_kuota FROM users WHERE user_id = ?", (self.id_free,)).fetchone()["sisa_kuota"]
+            koneksi.close()
+            self.assertEqual(sisa_free, 2)
+
+            with patch("threading.Thread"):
+                kode_prem, _ = jalankan(
+                    panggil_api(
+                        "POST",
+                        "/api/videos/create-clip",
+                        muatan_body={"youtube_url": "https://youtu.be/dQw4w9WgXcQ"},
+                        token_jwt=self.token_premium,
+                    )
+                )
+            self.assertEqual(kode_prem, 202)
 
 
 if __name__ == "__main__":

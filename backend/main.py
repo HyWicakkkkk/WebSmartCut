@@ -87,6 +87,44 @@ POLA_EMAIL = re.compile(
 DURASI_BERLAKU_OTP_DETIK = 300  # 5 menit
 BATAS_MAKS_PERCOBAAN_OTP = 5
 JEDA_KIRIM_ULANG_OTP_DETIK = 60
+DURASI_HIDUP_AKUN_FREE_DETIK = int(os.getenv("FREE_ACCOUNT_TTL_HOURS", "24")) * 3600
+BATAS_AKUN_FREE_PER_24J = 2
+BATAS_DURASI_SUMBER_FREE_DETIK = 600  # 10 menit untuk akun Free; Premium bebas
+DOMAIN_EMAIL_DISPOSABLE = {
+    "mailinator.com",
+    "tempmail.com",
+    "temp-mail.org",
+    "10minutemail.com",
+    "guerrillamail.com",
+    "yopmail.com",
+    "trashmail.com",
+    "dispostable.com",
+    "sharklasers.com",
+    "getnada.com",
+    "fakeinbox.com",
+    "maildrop.cc",
+}
+
+
+def normalisasi_email_kanonik(email: str) -> str:
+    teks = (email or "").strip().lower()
+    if "@" not in teks:
+        return teks
+    lokal, domain = teks.rsplit("@", 1)
+    if "+" in lokal:
+        lokal = lokal.split("+", 1)[0]
+    if domain in ("gmail.com", "googlemail.com"):
+        lokal = lokal.replace(".", "")
+        domain = "gmail.com"
+    return f"{lokal}@{domain}"
+
+
+def apakah_email_disposable(email: str) -> bool:
+    teks = (email or "").strip().lower()
+    if "@" not in teks:
+        return False
+    domain = teks.rsplit("@", 1)[1]
+    return domain in DOMAIN_EMAIL_DISPOSABLE
 
 
 def validasi_format_email_ketat(email: str) -> bool:
@@ -129,6 +167,11 @@ def migrasi_kolom_pengguna_baru(kursor):
         kursor.execute("ALTER TABLE users ADD COLUMN otp_attempts INTEGER NOT NULL DEFAULT 0")
     if "otp_sent_at" not in daftar_kolom:
         kursor.execute("ALTER TABLE users ADD COLUMN otp_sent_at INTEGER DEFAULT 0")
+    if "canonical_email" not in daftar_kolom:
+        kursor.execute("ALTER TABLE users ADD COLUMN canonical_email VARCHAR(150)")
+    if "created_epoch" not in daftar_kolom:
+        kursor.execute("ALTER TABLE users ADD COLUMN created_epoch INTEGER DEFAULT 0")
+        kursor.execute("UPDATE users SET created_epoch = ? WHERE created_epoch IS NULL OR created_epoch = 0", (int(time.time()),))
 
 
 def migrasi_kolom_klip_baru(kursor):
@@ -202,6 +245,8 @@ def siapkan_tabel_db():
         otp_expires_at INTEGER DEFAULT 0,
         otp_attempts INTEGER NOT NULL DEFAULT 0,
         otp_sent_at INTEGER DEFAULT 0,
+        canonical_email VARCHAR(150),
+        created_epoch INTEGER DEFAULT 0,
         sisa_kuota INTEGER NOT NULL DEFAULT 2,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -276,6 +321,14 @@ def siapkan_tabel_db():
     kursor.execute(
         "INSERT OR IGNORE INTO system_configs (config_key, config_value) VALUES ('premium_price_idr', '39000')"
     )
+    kursor.execute("""
+    CREATE TABLE IF NOT EXISTS registration_guards (
+        guard_key VARCHAR(180) PRIMARY KEY,
+        register_count INTEGER NOT NULL DEFAULT 0,
+        window_start INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at INTEGER NOT NULL DEFAULT 0
+    )
+    """)
     koneksi.commit()
     koneksi.close()
 
@@ -426,6 +479,163 @@ def seed_akun_admin_awal():
 
 
 seed_akun_admin_awal()
+
+
+def _hapus_user_beserta_aset(kursor, user_id: int):
+    kursor.execute("SELECT file_path FROM video_clips WHERE user_id = ?", (int(user_id),))
+    for baris_klip in kursor.fetchall():
+        jalur_rel = baris_klip["file_path"]
+        if jalur_rel:
+            _hapus_aman_windows(os.path.join(FOLDER_KLIP, jalur_rel))
+    kursor.execute(
+        "DELETE FROM process_logs WHERE clip_id IN (SELECT clip_id FROM video_clips WHERE user_id = ?)",
+        (int(user_id),),
+    )
+    kursor.execute("DELETE FROM video_clips WHERE user_id = ?", (int(user_id),))
+    kursor.execute("DELETE FROM transactions WHERE user_id = ?", (int(user_id),))
+    kursor.execute("DELETE FROM users WHERE user_id = ?", (int(user_id),))
+
+
+def apakah_akun_free_kedaluwarsa(data_pengguna: dict, sekarang: int = None) -> bool:
+    if not data_pengguna:
+        return False
+    if data_pengguna.get("role") == "admin" or data_pengguna.get("account_status") != "Free":
+        return False
+    waktu_kini = int(sekarang or time.time())
+    epoch_buat = int(data_pengguna.get("created_epoch") or 0)
+    if epoch_buat > 0:
+        return (waktu_kini - epoch_buat) >= DURASI_HIDUP_AKUN_FREE_DETIK
+    return False
+
+
+def bersihkan_akun_free_kedaluwarsa(sekarang: int = None) -> dict:
+    """
+    Revisi Dosen: Menghapus otomatis akun Free yang berusia >= 24 jam (beserta klip MP4 miliknya)
+    serta akun belum terverifikasi OTP yang menggantung > 1 jam agar tidak membebani server.
+    """
+    waktu_kini = int(sekarang or time.time())
+    batas_free = waktu_kini - DURASI_HIDUP_AKUN_FREE_DETIK
+    batas_unverified = waktu_kini - 3600
+
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+    kursor.execute(
+        """
+        SELECT user_id, email
+        FROM users
+        WHERE role != 'admin'
+          AND (
+            (account_status = 'Free' AND created_epoch > 0 AND created_epoch <= ?)
+            OR (is_verified = 0 AND created_epoch > 0 AND created_epoch <= ?)
+          )
+        """,
+        (batas_free, batas_unverified),
+    )
+    daftar_kedaluwarsa = kursor.fetchall()
+    jumlah_dihapus = 0
+    for baris in daftar_kedaluwarsa:
+        _hapus_user_beserta_aset(kursor, baris["user_id"])
+        jumlah_dihapus += 1
+
+    # Bersihkan guard registrasi yang jendelanya sudah lewat > 24 jam
+    kursor.execute("DELETE FROM registration_guards WHERE window_start <= ?", (batas_free,))
+    koneksi.commit()
+    koneksi.close()
+    return {"deleted_free_accounts": jumlah_dihapus, "checked_at": waktu_kini}
+
+
+def _mulai_scheduler_pembersihan_akun_free():
+    def _loop_pembersih():
+        while True:
+            time.sleep(900)  # Cek tiap 15 menit
+            try:
+                bersihkan_akun_free_kedaluwarsa()
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_loop_pembersih, daemon=True)
+    t.start()
+
+
+bersihkan_akun_free_kedaluwarsa()
+_mulai_scheduler_pembersihan_akun_free()
+
+
+def ambil_identitas_klien_registrasi(scope: dict, kamus_header: dict) -> tuple[str, str]:
+    ip_klien = (
+        kamus_header.get("cf-connecting-ip")
+        or (kamus_header.get("x-forwarded-for") or "").split(",")[0].strip()
+        or kamus_header.get("x-real-ip")
+        or ""
+    )
+    if not ip_klien and scope.get("client"):
+        ip_klien = str(scope["client"][0] or "").strip()
+    device_id = (kamus_header.get("x-device-id") or "").strip()[:80]
+    return ip_klien, device_id
+
+
+def cek_dan_catat_anti_ternak_akun(
+    email_input: str,
+    client_ip: str = "",
+    device_id: str = "",
+    catat_sukses: bool = False,
+) -> tuple[bool, int, str]:
+    if apakah_email_disposable(email_input):
+        return False, 400, "Domain email sementara/disposable tidak diizinkan."
+
+    email_kanonik = normalisasi_email_kanonik(email_input)
+    sekarang = int(time.time())
+    jendela_24j = DURASI_HIDUP_AKUN_FREE_DETIK
+
+    koneksi = buka_koneksi_db()
+    kursor = koneksi.cursor()
+
+    kursor.execute(
+        "SELECT user_id FROM users WHERE canonical_email = ? AND email != ?",
+        (email_kanonik, email_input),
+    )
+    if kursor.fetchone():
+        koneksi.close()
+        return False, 400, "Alias dari alamat email ini sudah terdaftar. Gunakan akun yang sudah ada."
+
+    kunci_cek = []
+    if client_ip and client_ip not in ("127.0.0.1", "::1", "testclient"):
+        kunci_cek.append((f"ip:{client_ip}", BATAS_AKUN_FREE_PER_24J, "Batas pembuatan akun gratis dari jaringan Anda tercapai (maks 2 akun per 24 jam)."))
+    if device_id:
+        kunci_cek.append((f"fp:{device_id}", BATAS_AKUN_FREE_PER_24J, "Batas pembuatan akun gratis pada perangkat ini tercapai (maks 2 akun per 24 jam) untuk mencegah ternak akun."))
+    if email_kanonik:
+        kunci_cek.append((f"canon:{email_kanonik}", 1, "Alamat email ini baru saja digunakan untuk akun gratis dalam 24 jam terakhir. Silakan tunggu atau upgrade Premium."))
+
+    for key_g, batas_g, pesan_g in kunci_cek:
+        kursor.execute("SELECT register_count, window_start FROM registration_guards WHERE guard_key = ?", (key_g,))
+        row_g = kursor.fetchone()
+        if row_g and (sekarang - int(row_g["window_start"] or 0)) < jendela_24j:
+            if int(row_g["register_count"] or 0) >= batas_g:
+                koneksi.close()
+                return False, 429, pesan_g
+
+    if catat_sukses:
+        for key_g, _, _ in kunci_cek:
+            kursor.execute("SELECT register_count, window_start FROM registration_guards WHERE guard_key = ?", (key_g,))
+            row_g = kursor.fetchone()
+            if not row_g or (sekarang - int(row_g["window_start"] or 0)) >= jendela_24j:
+                kursor.execute(
+                    """
+                    INSERT INTO registration_guards (guard_key, register_count, window_start, last_attempt_at)
+                    VALUES (?, 1, ?, ?)
+                    ON CONFLICT(guard_key) DO UPDATE SET register_count = 1, window_start = ?, last_attempt_at = ?
+                    """,
+                    (key_g, sekarang, sekarang, sekarang, sekarang),
+                )
+            else:
+                kursor.execute(
+                    "UPDATE registration_guards SET register_count = register_count + 1, last_attempt_at = ? WHERE guard_key = ?",
+                    (sekarang, key_g),
+                )
+        koneksi.commit()
+
+    koneksi.close()
+    return True, 200, ""
 
 
 def _kodekan_b64(data_byte: bytes) -> str:
@@ -1688,6 +1898,16 @@ def cek_otorisasi_pengguna(kamus_header: dict):
     if not baris_pengguna:
         return None, (401, {"detail": "Pengguna tidak ditemukan."})
     data_pengguna = dict(baris_pengguna)
+    if apakah_akun_free_kedaluwarsa(data_pengguna):
+        koneksi = buka_koneksi_db()
+        kursor = koneksi.cursor()
+        _hapus_user_beserta_aset(kursor, data_pengguna["user_id"])
+        koneksi.commit()
+        koneksi.close()
+        return None, (
+            403,
+            {"detail": "Akun Free Anda telah kedaluwarsa (batas 24 jam) dan otomatis dihapus sistem."},
+        )
     if int(data_pengguna.get("is_active", 1)) == 0 or data_pengguna.get("account_status") == "Banned":
         return None, (403, {"detail": "Akun Anda telah dinonaktifkan oleh administrator"})
     if int(data_pengguna.get("is_verified", 1)) == 0:
@@ -2534,9 +2754,22 @@ async def app(scope, receive, send):
             return
 
         sekarang = int(time.time())
+        ip_klien, device_id = ambil_identitas_klien_registrasi(scope, kamus_header)
+        boleh_daftar, kode_tolak, pesan_tolak = cek_dan_catat_anti_ternak_akun(
+            email_input=email_input,
+            client_ip=ip_klien,
+            device_id=device_id,
+            catat_sukses=False,
+        )
+        if not boleh_daftar:
+            koneksi.close()
+            await kirim_respon_json(send, kode_tolak, {"detail": pesan_tolak})
+            return
+
         kode_otp_baru = buat_kode_otp_6_digit()
         hash_otp_baru = hash_kode_otp(email_input, kode_otp_baru)
         waktu_kedaluwarsa = sekarang + DURASI_BERLAKU_OTP_DETIK
+        email_kanonik = normalisasi_email_kanonik(email_input)
 
         sandi_terenkripsi = enkripsi_sandi(sandi_input)
         kuota_awal_free = ambil_kuota_global_free()
@@ -2544,17 +2777,35 @@ async def app(scope, receive, send):
             """
             INSERT INTO users (
                 nama, email, password_hash, role, account_status, is_active,
-                is_verified, otp_code, otp_expires_at, otp_attempts, otp_sent_at, sisa_kuota
+                is_verified, otp_code, otp_expires_at, otp_attempts, otp_sent_at,
+                canonical_email, created_epoch, sisa_kuota
             )
-            VALUES (?, ?, ?, 'user', 'Free', 1, 0, ?, ?, 0, ?, ?)
+            VALUES (?, ?, ?, 'user', 'Free', 1, 0, ?, ?, 0, ?, ?, ?, ?)
             """,
-            (nama_input, email_input, sandi_terenkripsi, hash_otp_baru, waktu_kedaluwarsa, sekarang, kuota_awal_free),
+            (
+                nama_input,
+                email_input,
+                sandi_terenkripsi,
+                hash_otp_baru,
+                waktu_kedaluwarsa,
+                sekarang,
+                email_kanonik,
+                sekarang,
+                kuota_awal_free,
+            ),
         )
         koneksi.commit()
         id_baru = kursor.lastrowid
         kursor.execute("SELECT * FROM users WHERE user_id = ?", (id_baru,))
         data_publik = bersihkan_data_pengguna_publik(kursor.fetchone())
         koneksi.close()
+
+        cek_dan_catat_anti_ternak_akun(
+            email_input=email_input,
+            client_ip=ip_klien,
+            device_id=device_id,
+            catat_sukses=True,
+        )
 
         kirim_email_otp_smtp(email_input, nama_input, kode_otp_baru)
 
@@ -2801,6 +3052,18 @@ async def app(scope, receive, send):
             return
 
         data_pengguna = dict(baris_pengguna)
+        if apakah_akun_free_kedaluwarsa(data_pengguna):
+            koneksi_exp = buka_koneksi_db()
+            kursor_exp = koneksi_exp.cursor()
+            _hapus_user_beserta_aset(kursor_exp, data_pengguna["user_id"])
+            koneksi_exp.commit()
+            koneksi_exp.close()
+            await kirim_respon_json(
+                send,
+                403,
+                {"detail": "Akun Free Anda telah kedaluwarsa (batas 24 jam) dan otomatis dihapus sistem."},
+            )
+            return
         if int(data_pengguna.get("is_active", 1)) == 0 or data_pengguna["account_status"] == "Banned":
             await kirim_respon_json(send, 403, {"detail": "Akun Anda telah dinonaktifkan oleh administrator"})
             return
@@ -2893,6 +3156,21 @@ async def app(scope, receive, send):
             return
 
         info_video = ambil_info_video_youtube(tautan_input)
+        durasi_sumber_detik = int(info_video.get("duration_seconds") or 0)
+        if apakah_free and durasi_sumber_detik > BATAS_DURASI_SUMBER_FREE_DETIK:
+            menit_sumber = max(1, round(durasi_sumber_detik / 60))
+            await kirim_respon_json(
+                send,
+                403,
+                {
+                    "detail": (
+                        f"Akun Free dibatasi untuk video sumber maksimal 10 menit "
+                        f"(video ini sekitar {menit_sumber} menit). Silakan Upgrade ke Premium untuk durasi bebas."
+                    )
+                },
+            )
+            return
+
         koneksi = buka_koneksi_db()
         kursor = koneksi.cursor()
 

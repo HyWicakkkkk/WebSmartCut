@@ -36,6 +36,19 @@ import {
 
 const ALAMAT_SERVER = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
 
+function ambilDeviceIdSmartCut() {
+  try {
+    let id = localStorage.getItem('smartcut_device_id');
+    if (!id) {
+      id = (crypto?.randomUUID ? crypto.randomUUID() : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+      localStorage.setItem('smartcut_device_id', id);
+    }
+    return id;
+  } catch {
+    return '';
+  }
+}
+
 function Sparkline({ data = [30, 35, 32, 40, 38, 45, 42, 50, 48, 55], good = true }) {
   const min = Math.min(...data);
   const max = Math.max(...data);
@@ -588,7 +601,10 @@ export default function App() {
     try {
       const respon = await fetch(`${ALAMAT_SERVER}${jalurEndpoint}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Id': ambilDeviceIdSmartCut(),
+        },
         body: JSON.stringify(muatanKirim),
       });
       const hasil = await respon.json();
@@ -1425,6 +1441,9 @@ export default function App() {
               >
                 Upgrade ke Premium →
               </button>
+              <p className="mt-1.5 text-[10px] leading-tight text-zinc-400">
+                Akun Free berlaku 24 jam · Maks. video sumber 10 menit.
+              </p>
             </div>
           </div>
         )}
